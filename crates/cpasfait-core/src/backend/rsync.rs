@@ -20,9 +20,10 @@
 //! restricted with rrsync (`command="rrsync /srv/cpasfait",restrict` in
 //! `authorized_keys`) works; the remote path is then relative to that root
 //! (`rsync:host:` for the root itself). rrsync allows one transfer at a
-//! time per directory and refuses the others at once: they are retried a
-//! few times, and `rrsync -no-lock` avoids the problem altogether (safe,
-//! as remote files are never changed).
+//! time in its whole root (every tab and member under it, whatever the
+//! subdirectory) and refuses the others at once: they are retried for a
+//! while, and `rrsync -no-lock` avoids the problem altogether (safe, as
+//! remote files are never changed).
 
 use super::RemoteBackend;
 use super::localdir::LocalDir;
@@ -39,14 +40,21 @@ pub const SSH: &str = "ssh -o BatchMode=yes -o ConnectTimeout=20";
 /// lists `<tab>/keys` then `<tab>/ops`: one pull of `<tab>` serves both).
 const PULL_REUSE: Duration = Duration::from_secs(2);
 
-/// What rrsync says when another transfer holds its lock on the directory
-/// (it does not wait: it gives up at once).
+/// What rrsync says when another transfer holds its lock on its root
+/// directory (it does not wait: it gives up at once).
 const RRSYNC_BUSY: &str = "Another instance of rrsync is already accessing this directory";
 
-/// Tries after the first one when rrsync is busy, waiting twice as long
-/// each time from [`BUSY_FIRST_DELAY`] (about 8 s in all).
-const BUSY_RETRIES: u32 = 5;
+/// When rrsync is busy, try again for up to this long (another transfer
+/// can hold the lock for a while: a large pull, a batch of pushes), waiting
+/// twice as long each time from [`BUSY_FIRST_DELAY`], up to
+/// [`BUSY_MAX_DELAY`], plus up to half of that at random.
+const BUSY_BUDGET: Duration = Duration::from_millis(if cfg!(test) { 100 } else { 60_000 });
 const BUSY_FIRST_DELAY: Duration = Duration::from_millis(if cfg!(test) { 5 } else { 250 });
+const BUSY_MAX_DELAY: Duration = Duration::from_secs(8);
+
+/// Error lines worth keeping whatever comes before them (ssh warnings and
+/// banners can fill the first lines): the code looks for them.
+const KEY_ERRORS: &[&str] = &[RRSYNC_BUSY, "No such file or directory"];
 
 /// Files pushed per rsync run by `put_new_many` (each run is an ssh
 /// connection; batches let progress be shown).
@@ -109,25 +117,28 @@ impl Rsync {
     }
 
     /// Run rsync; when rrsync refuses because another transfer holds its
-    /// lock, try again a few times (see [`BUSY_RETRIES`]).
+    /// lock, try again for a while (see [`BUSY_BUDGET`]).
     fn rsync(&self, args: &[&str], cwd: Option<&Path>) -> Result<()> {
+        let started = Instant::now();
         let mut delay = BUSY_FIRST_DELAY;
-        let mut attempt = 0;
+        let mut tries = 1;
         loop {
             match self.rsync_once(args, cwd) {
                 Err(Error::Backend(m)) if m.contains(RRSYNC_BUSY) => {
-                    if attempt == BUSY_RETRIES {
+                    // Some jitter, so that two clients waiting for each other don't retry in step.
+                    let jitter = delay * u32::from(uuid::Uuid::new_v4().as_bytes()[0]) / 512;
+                    let wait = delay + jitter;
+                    if started.elapsed() + wait > BUSY_BUDGET {
                         return Err(Error::Backend(format!(
-                            "{m} (still busy after {} tries; on the server, rrsync's -no-lock option avoids this: \
-                             cpasfait never changes or deletes remote files, so concurrent transfers are safe)",
-                            attempt + 1
+                            "{m} (still busy after {tries} tries in {}s; on the server, rrsync's -no-lock \
+                             option avoids this: cpasfait never changes or deletes remote files, so \
+                             concurrent transfers are safe)",
+                            started.elapsed().as_secs()
                         )));
                     }
-                    attempt += 1;
-                    // Some jitter, so that two clients waiting for each other don't retry in step.
-                    let jitter = BUSY_FIRST_DELAY * u32::from(uuid::Uuid::new_v4().as_bytes()[0]) / 128;
-                    std::thread::sleep(delay + jitter);
-                    delay *= 2;
+                    std::thread::sleep(wait);
+                    delay = (delay * 2).min(BUSY_MAX_DELAY);
+                    tries += 1;
                 }
                 other => return other,
             }
@@ -161,17 +172,7 @@ impl Rsync {
         if out.status.success() {
             return Ok(());
         }
-        let stderr = String::from_utf8_lossy(&out.stderr);
-        let msg: Vec<&str> = stderr
-            .lines()
-            .filter(|l| !l.trim().is_empty() && !l.starts_with("rsync error:"))
-            .take(3)
-            .collect();
-        let msg = if msg.is_empty() {
-            stderr.trim().to_owned()
-        } else {
-            msg.join(" / ")
-        };
+        let msg = summarize(&String::from_utf8_lossy(&out.stderr));
         Err(Error::Backend(format!("rsync failed ({}): {msg}", out.status)))
     }
 
@@ -241,6 +242,24 @@ impl Rsync {
             other => other,
         }
     }
+}
+
+/// rsync's error output in a few lines: the lines with a [`KEY_ERRORS`]
+/// first, then the first other ones, up to 3.
+fn summarize(stderr: &str) -> String {
+    let lines: Vec<&str> = stderr
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with("rsync error:"))
+        .collect();
+    if lines.is_empty() {
+        return stderr.trim().to_owned();
+    }
+    let key = |l: &str| KEY_ERRORS.iter().any(|k| l.contains(k));
+    let mut msg: Vec<&str> = lines.iter().copied().filter(|l| key(l)).collect();
+    msg.extend(lines.iter().copied().filter(|l| !key(l)));
+    msg.truncate(3.max(msg.iter().filter(|l| key(l)).count()));
+    msg.join(" / ")
 }
 
 fn top_dir(path: &str) -> &str {
@@ -352,6 +371,20 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
         script.display().to_string()
+    }
+
+    #[test]
+    fn key_errors_survive_ssh_warnings() {
+        let stderr = "** WARNING: connection is not using a post-quantum key exchange algorithm.\n\
+                      ** This session may be vulnerable to \"store now, decrypt later\" attacks.\n\
+                      ** The server may need to be upgraded. See https://openssh.com/pq.html\n\
+                      /usr/bin/rrsync error: Another instance of rrsync is already accessing this directory.\n\
+                      rsync: connection unexpectedly closed (0 bytes received so far) [Receiver]\n\
+                      rsync error: error in rsync protocol data stream (code 12)\n";
+        let m = summarize(stderr);
+        assert!(m.starts_with("/usr/bin/rrsync error: Another instance"), "{m}");
+        assert_eq!(m.matches(" / ").count(), 2, "{m}");
+        assert_eq!(summarize("rsync error: x\n"), "rsync error: x");
     }
 
     #[test]
