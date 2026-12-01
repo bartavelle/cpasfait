@@ -427,34 +427,37 @@ impl Tree {
     /// - ordered by score (highest first, see [`crate::score`]), then due
     ///   date (earliest first, none last), then tree order.
     pub fn next_task(&self) -> Option<TaskId> {
+        self.ranked().first().map(|(id, _)| *id)
+    }
+
+    /// The actionable tasks (open leaves with no open requirement, see
+    /// [`Tree::next_task`]) with their scores, by decreasing score (then
+    /// earliest due date, none last, then tree order).
+    pub fn ranked(&self) -> Vec<(TaskId, Score)> {
         let n = self.tasks.len();
         let mut open_child = vec![false; n];
-        let mut active = vec![false; n]; // not done and no done ancestor
-        for i in 0..n {
-            let t = &self.tasks[i];
-            active[i] = !t.is_done() && self.parent[i].is_none_or(|p| active[p]);
-            if active[i]
-                && let Some(p) = self.parent[i]
-            {
+        let active = self.active();
+        for (i, &a) in active.iter().enumerate() {
+            if a && let Some(p) = self.parent[i] {
                 open_child[p] = true;
             }
         }
         let scores = self.score_vec(&active);
-        let key = |i: usize| {
-            let t = &self.tasks[i];
-            let s = scores[i].map(|s| s.total()).unwrap_or(0);
-            (std::cmp::Reverse(s), t.due.is_none(), t.due, i)
-        };
         let blocked = |i: usize| {
             self.tasks[i].blocked_by.iter().any(|b| match self.index.get(b) {
                 Some(&j) => active[j],
                 None => self.external.get(b) == Some(&false),
             })
         };
-        (0..n)
-            .filter(|&i| active[i] && !open_child[i] && !blocked(i))
-            .min_by_key(|&i| key(i))
-            .map(|i| self.tasks[i].id)
+        let mut v: Vec<usize> = (0..n).filter(|&i| active[i] && !open_child[i] && !blocked(i)).collect();
+        v.sort_by_key(|&i| {
+            let t = &self.tasks[i];
+            let s = scores[i].map(|s| s.total()).unwrap_or(0);
+            (std::cmp::Reverse(s), t.due.is_none(), t.due, i)
+        });
+        v.into_iter()
+            .map(|i| (self.tasks[i].id, scores[i].unwrap_or_default()))
+            .collect()
     }
 }
 

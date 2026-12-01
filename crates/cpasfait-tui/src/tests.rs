@@ -27,10 +27,19 @@ fn message(app: &App) -> String {
 fn press(app: &mut App, keys: &str) {
     let mut rest = keys;
     while !rest.is_empty() {
-        let (code, len) = if let Some(end) = rest.strip_prefix('<').and_then(|r| r.find('>')) {
+        let (code, mods, len) = if let Some(end) = rest.strip_prefix('<').and_then(|r| r.find('>')) {
             let name = &rest[1..=end];
+            let mods = if name.starts_with("a-") {
+                KeyModifiers::ALT
+            } else {
+                KeyModifiers::NONE
+            };
             let code = match name {
                 "enter" => KeyCode::Enter,
+                "home" => KeyCode::Home,
+                "end" => KeyCode::End,
+                "a-right" => KeyCode::Right,
+                "a-left" => KeyCode::Left,
                 "esc" => KeyCode::Esc,
                 "tab" => KeyCode::Tab,
                 "bs" => KeyCode::Backspace,
@@ -40,15 +49,15 @@ fn press(app: &mut App, keys: &str) {
                 _ => KeyCode::Char('<'),
             };
             if matches!(code, KeyCode::Char('<')) {
-                (code, 1)
+                (code, KeyModifiers::NONE, 1)
             } else {
-                (code, end + 2)
+                (code, mods, end + 2)
             }
         } else {
             let c = rest.chars().next().unwrap();
-            (KeyCode::Char(c), c.len_utf8())
+            (KeyCode::Char(c), KeyModifiers::NONE, c.len_utf8())
         };
-        app.on_key(KeyEvent::new(code, KeyModifiers::NONE));
+        app.on_key(KeyEvent::new(code, mods));
         rest = &rest[len..];
     }
 }
@@ -104,7 +113,7 @@ fn create_edit_indent() {
     press(&mut app, "n<esc>");
     assert_eq!(app.rows.len(), 3);
     // edit title
-    press(&mut app, "gg");
+    press(&mut app, "<home>");
     press(&mut app, "i<bs><bs><bs><bs><bs><bs>ies!<enter>");
     assert_eq!(titles(&app)[0], "Groies!");
     press(&mut app, "ccShopping<enter>");
@@ -114,7 +123,7 @@ fn create_edit_indent() {
 #[test]
 fn fold_done_delete_undo() {
     let (mut app, _) = app();
-    press(&mut app, "nA<enter>aB<enter>gg");
+    press(&mut app, "nA<enter>aB<enter><home>");
     press(&mut app, "h");
     assert_eq!(titles(&app), vec!["A"]);
     press(&mut app, "l");
@@ -161,7 +170,7 @@ fn work_toggle_and_commands() {
     assert_eq!(app.tabs.len(), 2);
     assert_eq!(app.tab().unwrap().name, "Work");
     assert!(app.rows.is_empty());
-    press(&mut app, "gt");
+    press(&mut app, "<a-right>");
     assert_eq!(app.tab().unwrap().name, "inbox");
     press(&mut app, "2");
     assert_eq!(app.tab().unwrap().name, "Work");
@@ -180,8 +189,39 @@ fn next_task_jump() {
     assert_eq!(app.tree.get(app.selected().unwrap()).unwrap().title, "B");
     press(&mut app, "G");
     assert_eq!(app.repo.task(app.next.unwrap()).unwrap().title, "B");
-    press(&mut app, "gn");
-    assert_eq!(app.tree.get(app.selected().unwrap()).unwrap().title, "B");
+}
+
+#[test]
+fn ranking_of_all_tabs() {
+    let (mut app, _) = app();
+    press(&mut app, "g");
+    assert_eq!(message(&app), "nothing to do 🎉");
+    press(&mut app, "nOther<enter>nParent<enter>aChild<enter>+");
+    press(&mut app, ":tabnew Work<enter>nUrgent<enter>+++");
+    press(&mut app, "nBlocked<enter>:require Urg<enter><enter>");
+    press(&mut app, "1"); // back to inbox
+    press(&mut app, "g");
+    let Mode::Ranking(r) = &app.mode else {
+        panic!("{}", message(&app))
+    };
+    let list: Vec<_> = r
+        .items
+        .iter()
+        .map(|i| (i.title.as_str(), i.tab_name.as_str()))
+        .collect();
+    // Leaves only, blocked ones left out, best score first across tabs.
+    assert_eq!(list, [("Urgent", "Work"), ("Child", "inbox"), ("Other", "inbox")]);
+    let s = screen(&mut app, 100, 14);
+    assert!(s.contains("what to do · 3 tasks by score"), "{s}");
+    assert!(s.contains("Child  [inbox] Parent"), "{s}");
+    press(&mut app, "j<enter>");
+    assert!(matches!(app.mode, Mode::Normal));
+    assert_eq!(app.tree.get(app.selected().unwrap()).unwrap().title, "Child");
+    press(&mut app, "g<enter>");
+    assert_eq!(app.tab().unwrap().name, "Work");
+    assert_eq!(app.tree.get(app.selected().unwrap()).unwrap().title, "Urgent");
+    press(&mut app, "g<esc>");
+    assert!(matches!(app.mode, Mode::Normal));
 }
 
 #[test]
@@ -215,7 +255,7 @@ fn render_snapshot() {
         &mut app,
         "nProject<enter>aDesign<enter>nBuild<enter>:due 2099-01-01<enter>",
     );
-    press(&mut app, ":tag +dev<enter>xggs");
+    press(&mut app, ":tag +dev<enter>x<home>s");
     assert!(matches!(app.mode, Mode::Normal));
     // no work-log lines in the snapshot (their timestamps depend on the local timezone)
     app.detail_sessions.clear();
@@ -285,11 +325,11 @@ fn time_box_cycles_periods() {
     set(at(1, 9, 30));
     press(&mut app, "S<enter>");
     set(at(13, 9, 0)); // Monday the 13th: this week
-    press(&mut app, "ggjjs");
+    press(&mut app, "<home>jjs");
     set(at(13, 12, 0));
     press(&mut app, "S<enter>");
     set(at(14, 8, 0)); // Tuesday the 14th: today
-    press(&mut app, "ggs");
+    press(&mut app, "<home>s");
     set(at(14, 8, 40));
     press(&mut app, "js"); // switches to Beta, still running
     set(at(14, 10, 45));
@@ -324,8 +364,8 @@ fn ctrl_p_finds_tasks_across_tabs() {
         &mut app,
         "nWrite report<enter>aDraft outline<enter>nReview figures<enter>",
     );
-    press(&mut app, "ggl<tab>"); // fold "Write report"
-    press(&mut app, "ggnPrepare taxes<enter>x"); // done
+    press(&mut app, "<home>l<tab>"); // fold "Write report"
+    press(&mut app, "<home>nPrepare taxes<enter>x"); // done
     press(&mut app, "H"); // hide done tasks
     press(&mut app, ":tabnew Home<enter>nRepaint fence<enter>");
     let ctrl = |app: &mut App, c| app.on_key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL));
@@ -384,7 +424,7 @@ fn require_and_block_commands() {
     };
 
     // Paint fence requires Buy paint (query given as argument).
-    press(&mut app, "ggj:require buy<enter>");
+    press(&mut app, "<home>j:require buy<enter>");
     assert_eq!(title(&app), " “Paint fence” requires… ");
     press(&mut app, "<enter>");
     assert_eq!(app.repo.task(paint).unwrap().blocked_by, vec![buy]);
@@ -396,7 +436,7 @@ fn require_and_block_commands() {
     insta::assert_snapshot!("dependencies", screen(&mut app, 100, 14));
 
     // Refused: cycle.
-    press(&mut app, "gg:require inv<enter><enter>");
+    press(&mut app, "<home>:require inv<enter><enter>");
     assert!(app.message.as_ref().unwrap().error);
     assert!(app.repo.task(buy).unwrap().blocked_by.is_empty());
 
@@ -431,7 +471,7 @@ fn dependencies_across_tabs_in_tui() {
     assert_eq!(s.hits.len(), 1);
     press(&mut app, "<enter>");
     assert_eq!(app.repo.task(report).unwrap().blocked_by, vec![car]);
-    press(&mut app, "gT");
+    press(&mut app, "<a-left>");
     assert!(app.tree.is_blocked(report));
     app.detail_sessions.clear();
     let s = screen(&mut app, 130, 13);
@@ -704,7 +744,7 @@ fn stop_and_switch_at_a_given_time() {
             .as_millisecond()
     };
     let set = |t: i64| time.store(t, Ordering::SeqCst);
-    press(&mut app, "nAlpha<enter>nBeta<enter>gg");
+    press(&mut app, "nAlpha<enter>nBeta<enter><home>");
     let (alpha, beta) = (app.rows[0].id, app.rows[1].id);
     press(&mut app, "S");
     assert_eq!(message(&app), "nothing running");
@@ -765,7 +805,7 @@ fn time_box_counts_all_tabs() {
     add(10);
     press(&mut app, "aRinse<enter>s"); // a subtask of Dishes
     add(5);
-    press(&mut app, "gTT"); // back to the first tab
+    press(&mut app, "<a-left>T"); // back to the first tab
     let s = screen(&mut app, 90, 12);
     let boxed = &s[s.find("time ·").unwrap()..];
     assert!(boxed.contains("total 1h 30m"), "{s}");
@@ -776,9 +816,9 @@ fn time_box_counts_all_tabs() {
 
     // deleted tasks (and their subtasks) do not count, in any tab
     press(&mut app, "dd"); // Here
-    press(&mut app, "gtggdd"); // Chores
-    press(&mut app, "ggdd"); // Dishes, with Rinse
-    press(&mut app, "gT");
+    press(&mut app, "<a-right><home>dd"); // Chores
+    press(&mut app, "<home>dd"); // Dishes, with Rinse
+    press(&mut app, "<a-left>");
     let s = screen(&mut app, 90, 12);
     let boxed = &s[s.find("time ·").unwrap()..s.find(" NORMAL").unwrap()];
     assert!(boxed.contains("total 0s"), "{s}");
@@ -893,7 +933,7 @@ fn detail_pane_shows_latest_sessions() {
 #[test]
 fn move_task_to_another_tab() {
     let (mut app, time) = app();
-    press(&mut app, ":tabnew Home<enter>gT");
+    press(&mut app, ":tabnew Home<enter><a-left>");
     press(&mut app, "nPaint<enter>aBuy paint<enter>ks");
     time.fetch_add(600_000, Ordering::SeqCst);
     press(&mut app, ":moveto nowhere<enter>");
@@ -904,7 +944,7 @@ fn move_task_to_another_tab() {
         "moved \"Paint\" with 1 subtask and 1 work session to Home"
     );
     assert!(app.rows.is_empty());
-    press(&mut app, "gt");
+    press(&mut app, "<a-right>");
     assert_eq!(titles(&app), ["Paint", "  Buy paint"]);
     // still working on it
     let active = app.active.clone().unwrap();

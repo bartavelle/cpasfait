@@ -4,6 +4,7 @@ mod config;
 mod editor;
 mod fuzzy;
 mod keymap;
+mod ranking;
 mod search;
 mod sync_worker;
 mod timebox;

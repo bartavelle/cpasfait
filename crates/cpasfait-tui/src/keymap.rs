@@ -1,4 +1,4 @@
-//! Normal-mode key bindings, including multi-key sequences (`dd`, `gt`, ...).
+//! Normal-mode key bindings, including multi-key sequences (`dd`, `cc`, ...).
 
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
@@ -15,6 +15,7 @@ pub enum Action {
     ToggleFold,
     NextTab,
     PrevTab,
+    Ranking,
     GotoTab(usize),
     AddSibling,
     AddChild,
@@ -35,7 +36,6 @@ pub enum Action {
     ToggleWork,
     StopWork,
     SwitchWork,
-    JumpNext,
     JumpActive,
     ToggleHideDone,
     ToggleDetail,
@@ -57,7 +57,8 @@ const BINDINGS: &[(&str, Action)] = &[
     ("<down>", Action::Down),
     ("k", Action::Up),
     ("<up>", Action::Up),
-    ("gg", Action::Top),
+    ("<home>", Action::Top),
+    ("<end>", Action::Bottom),
     ("G", Action::Bottom),
     ("<c-d>", Action::PageDown),
     ("<c-u>", Action::PageUp),
@@ -67,8 +68,6 @@ const BINDINGS: &[(&str, Action)] = &[
     ("<right>", Action::ExpandOrChild),
     ("<tab>", Action::ToggleFold),
     ("za", Action::ToggleFold),
-    ("gt", Action::NextTab),
-    ("gT", Action::PrevTab),
     ("<a-right>", Action::NextTab),
     ("<a-left>", Action::PrevTab),
     ("n", Action::AddSibling),
@@ -91,8 +90,8 @@ const BINDINGS: &[(&str, Action)] = &[
     ("s", Action::ToggleWork),
     ("S", Action::StopWork),
     ("W", Action::SwitchWork),
-    ("gn", Action::JumpNext),
-    ("gs", Action::JumpActive),
+    ("g", Action::Ranking),
+    (".", Action::JumpActive),
     ("H", Action::ToggleHideDone),
     ("D", Action::ToggleDetail),
     ("T", Action::CycleTimeBox),
@@ -120,6 +119,8 @@ pub fn key_name(key: KeyEvent) -> Option<String> {
         KeyCode::Enter => "<enter>".into(),
         KeyCode::PageDown => "<c-d>".into(),
         KeyCode::PageUp => "<c-u>".into(),
+        KeyCode::Home => "<home>".into(),
+        KeyCode::End => "<end>".into(),
         _ => return None,
     })
 }
@@ -140,11 +141,11 @@ pub fn lookup(seq: &str) -> Lookup {
 }
 
 pub const HELP: &str = "\
-Navigation    j/k ↓/↑  move        gg/G  top/bottom     ^d/^u  page
+Navigation    j/k ↓/↑  move     Home  top   End/G  bottom    ^d/^u  page
               h/l ←/→  fold/parent, unfold/child        Tab/za toggle fold
-              gt/gT    next/prev tab (also Alt-→/Alt-←) 1-9    go to tab
-              gn       jump to next (most prioritary) task
-              gs       jump to the task being worked on
+              Alt-→/←  next/prev tab                     1-9    go to tab
+              g        what to do: actionable tasks of all tabs by score
+              .        jump to the task being worked on
               ^p /     find a task (fuzzy, all tabs): ↑/↓ choose, Enter go
 Editing       n        new task (beside this one)       a      new subtask
               i Enter  edit title    cc  replace title   e      description in $EDITOR

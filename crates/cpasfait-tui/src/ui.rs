@@ -48,6 +48,9 @@ pub fn render(f: &mut Frame, app: &mut App) {
     if let Mode::Search(search) = &app.mode {
         render_search(f, search, body);
     }
+    if let Mode::Ranking(r) = &app.mode {
+        render_ranking(f, app, r, body);
+    }
     if let Mode::Help { scroll, page } = &mut app.mode {
         render_help(f, scroll, page);
     }
@@ -601,6 +604,7 @@ fn render_status(f: &mut Frame, app: &App, area: Rect) {
     let (mode, mode_style) = match app.mode {
         Mode::Insert { .. } => (" INSERT ", Style::new().bg(Color::Green).fg(Color::Black).bold()),
         Mode::Search(_) => (" FIND ", Style::new().bg(Color::Yellow).fg(Color::Black).bold()),
+        Mode::Ranking(_) => (" TODO ", Style::new().bg(Color::Magenta).fg(Color::Black).bold()),
         _ => (" NORMAL ", Style::new().bg(Color::Blue).fg(Color::White).bold()),
     };
     let mut left = vec![Span::styled(mode, mode_style), Span::raw(" ")];
@@ -719,6 +723,67 @@ fn render_search(f: &mut Frame, search: &Search, body: Rect) {
             .highlight_spacing(HighlightSpacing::Always)
             .highlight_style(Style::new().add_modifier(Modifier::REVERSED)),
         list,
+        &mut state,
+    );
+}
+
+/// `g`: the actionable tasks of all tabs, best score first: score, title,
+/// due date, tab and parents.
+fn render_ranking(f: &mut Frame, app: &App, r: &crate::ranking::Ranking, body: Rect) {
+    let width = body.width.saturating_sub(4).min(100);
+    let height = (r.items.len() as u16 + 2).min(body.height.saturating_sub(1)).max(3);
+    if width < 20 || body.height < 3 {
+        return;
+    }
+    let area = Rect {
+        x: body.x + (body.width - width) / 2,
+        y: body.y + 1.min(body.height - height),
+        width,
+        height,
+    };
+    let block = Block::bordered()
+        .title(format!(" what to do · {} tasks by score ", r.items.len()).bold())
+        .title_bottom(Line::from(" j/k select · Enter go · Esc close ").right_aligned().dim())
+        .border_style(Style::new().fg(Color::Magenta));
+    let inner = block.inner(area);
+    f.render_widget(Clear, area);
+    f.render_widget(block, area);
+    let score_w = r
+        .items
+        .iter()
+        .map(|i| i.score.total().to_string().len())
+        .max()
+        .unwrap_or(1);
+    let items: Vec<ListItem> = r
+        .items
+        .iter()
+        .map(|it| {
+            let mut spans = vec![
+                Span::styled(format!("{:>score_w$}  ", it.score.total()), Style::new().bold()),
+                if it.title.is_empty() {
+                    Span::raw("(untitled)").dim()
+                } else {
+                    Span::raw(it.title.clone())
+                },
+            ];
+            if let Some(d) = it.due {
+                spans.push(Span::styled(format!("  ⌛{d}"), due_style(app, d)));
+            }
+            let mut ctx = vec![format!("[{}]", it.tab_name)];
+            if !it.context.is_empty() {
+                ctx.push(it.context.clone());
+            }
+            spans.push(Span::raw(format!("  {}", ctx.join(" "))).dim());
+            ListItem::new(Line::from(spans))
+        })
+        .collect();
+    let mut state = ListState::default().with_selected(Some(r.selected));
+    f.render_stateful_widget(
+        List::new(items)
+            .highlight_symbol(Line::from(SELECTED_SYMBOL).fg(Color::Magenta).bold())
+            .highlight_spacing(HighlightSpacing::Always)
+            .highlight_style(Style::new().add_modifier(Modifier::REVERSED)),
+        inner,
         &mut state,
     );
 }

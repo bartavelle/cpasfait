@@ -73,11 +73,11 @@ Press `?` in the TUI for all keys. The essentials:
   Optional fields that are unset are shown commented out, with an example value (the due date is now): uncomment one to set it, comment it out or delete it to unset it. Due dates can be relative (`tomorrow`, `fri 9:00`); `requires` takes a task id per line. The description and the notes are kept as written (`#` lines included). Change a note to correct it, delete its block (from its `@@` line) to delete it, and add one with a line `@@` followed by its text. In the work log, correct a line to fix a session, delete it to delete the session, add one to log time (seconds are optional; a running session has no end). Overlapping sessions are merged into one (sessions that only touch stay apart). Times are local, `#` starts a comment, and other members' sessions are labelled with their name. A section left out entirely (description, notes or work log) is left alone. On save, all the changes are applied, or none: on an error (shown in the status line) pressing `E` again reopens your text with the error on top. An empty file, or an editor exiting with an error (vim's `:cq`), cancels
 - `N` (or `:note TEXT`) adds a note to the task: a status update, dated and signed with your name, shown newest first in the details pane (the 5 latest). Notes written by several people at once all survive. Longer notes, and fixing or deleting notes, happen in `E` (`:note` alone opens it). `e` edits just the task's description
 - `:` remembers the commands you run (`↑`/`↓`, only those starting with what is typed; kept next to the database) and completes with `Tab`: commands, tags, tab names, members, settings, and remotes you used before
-- `gn` jumps to the next task, the same one `cpasfait-next` prints
+- `g` opens the list of what to do: the actionable tasks of all tabs (open, without open subtasks, not waiting on a requirement), best score first, with their tab and parents; `j`/`k` and Enter jump to one. Its first line is the next task, the one `cpasfait-next` prints for its tab. `.` jumps to the task being worked on
 - `Ctrl-P` or `/` finds a task by fuzzy search on titles across all tabs (`↑`/`↓` to choose, `Enter` to go)
 - The details pane (`D`) shows the task's total time, today's and this week's, and its 8 latest sessions
 - `T` shows time spent per task, in all tabs (other tabs' tasks are marked `[tab]`; deleted tasks and their subtasks are left out), in a box at the lower right, cycling through hidden, today, this week and this month
-- `:due fri`, `:tag +home -work`, `:tabnew Work`, `gt`/`gT` switch tabs
+- `:due fri`, `:tag +home -work`, `:tabnew Work`, `Alt-→`/`Alt-←` or `1`-`9` switch tabs, `Home`/`End` go to the top/bottom
 - Due dates can have a time: `:due 17:30` (today), `:due fri 9:00`, `:due tom 8:15:30`, `:due 2026-12-01 14:30`; `:due none` removes it. Times are local: in a tab shared across time zones, everyone sees the same clock time
 - When a task falls due (at its time, or at midnight for a date alone) the TUI shows a desktop notification that stays until dismissed (`notify-send`, critical urgency), once per due date; more than 3 at once (e.g. after a while away) make a single one. Done and deleted tasks are skipped. `notifications = false` in the configuration turns them off. Without the TUI running, `cpasfait-notify --watch` does the same (see below)
 - `:tabset` shows the tab's settings, `:tabset default_priority 2` changes one, `:tabunset default_priority` resets it. Settings are shared with the tab's members. For now there is one: `default_priority`, the priority of new tasks in the tab (-3 to 3, default 0)
@@ -227,7 +227,7 @@ Each open task has a score, shown in the details pane:
 - a task that blocks others adds the scores of the open tasks that require it
   (transitively, across tabs), so whatever unblocks important work comes first.
 
-Within each level of the tree, tasks are listed by decreasing score (earlier due date first on ties, then creation order), done tasks last. The next task (`gn`, `cpasfait-next`) is the actionable task with the highest score.
+Within each level of the tree, tasks are listed by decreasing score (earlier due date first on ties, then creation order), done tasks last. The next task (first in `g`'s list, `cpasfait-next`) is the actionable task with the highest score.
 
 ### Companion tools
 

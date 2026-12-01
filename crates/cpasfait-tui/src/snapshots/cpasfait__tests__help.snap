@@ -3,11 +3,11 @@ source: crates/cpasfait-tui/src/tests.rs
 expression: "screen(&mut app, 100, 32)"
 ---
  ┌ help ─────────────────────────────────────────────────────────────────────────────────────────┐e
- │Navigation    j/k ↓/↑  move        gg/G  top/bottom     ^d/^u  page                            │
+ │Navigation    j/k ↓/↑  move     Home  top   End/G  bottom    ^d/^u  page                       │
 ▶│              h/l ←/→  fold/parent, unfold/child        Tab/za toggle fold                     │
- │              gt/gT    next/prev tab (also Alt-→/Alt-←) 1-9    go to tab                       │
- │              gn       jump to next (most prioritary) task                                     │
- │              gs       jump to the task being worked on                                        │
+ │              Alt-→/←  next/prev tab                     1-9    go to tab                      │
+ │              g        what to do: actionable tasks of all tabs by score                       │
+ │              .        jump to the task being worked on                                        │
  │              ^p /     find a task (fuzzy, all tabs): ↑/↓ choose, Enter go                     │
  │Editing       n        new task (beside this one)       a      new subtask                     │
  │              i Enter  edit title    cc  replace title   e      description in $EDITOR         │

@@ -28,6 +28,8 @@ pub enum Mode {
     Command(LineEditor),
     /// The Ctrl-P task finder.
     Search(Box<Search>),
+    /// `g`: actionable tasks of all tabs by score.
+    Ranking(Box<crate::ranking::Ranking>),
     /// Editing a task's tags as a space-separated list.
     Tags {
         task: TaskId,
@@ -476,6 +478,32 @@ impl App {
                             }
                         }
                     }
+                }
+                Ok(())
+            }
+            Mode::Ranking(r) => {
+                let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+                let page = (self.page_height / 2).max(1) as isize;
+                match key.code {
+                    KeyCode::Up | KeyCode::Char('k') | KeyCode::BackTab => r.move_selection(-1),
+                    KeyCode::Char('p') if ctrl => r.move_selection(-1),
+                    KeyCode::Down | KeyCode::Char('j') | KeyCode::Tab => r.move_selection(1),
+                    KeyCode::Char('n') if ctrl => r.move_selection(1),
+                    KeyCode::Char('d') if ctrl => r.move_selection(page),
+                    KeyCode::Char('u') if ctrl => r.move_selection(-page),
+                    KeyCode::PageDown => r.move_selection(page),
+                    KeyCode::PageUp => r.move_selection(-page),
+                    KeyCode::Home => r.move_selection(isize::MIN / 2),
+                    KeyCode::End | KeyCode::Char('G') => r.move_selection(isize::MAX / 2),
+                    KeyCode::Enter => {
+                        let chosen = r.chosen().map(|c| (c.tab, c.id));
+                        self.mode = Mode::Normal;
+                        if let Some((tab, id)) = chosen {
+                            self.go_to_task(tab, id)?;
+                        }
+                    }
+                    KeyCode::Esc | KeyCode::Char('q' | 'g') => self.mode = Mode::Normal,
+                    _ => {}
                 }
                 Ok(())
             }
@@ -1006,10 +1034,14 @@ impl App {
                 }
             }
             // `select` unfolds the ancestors; they can't be done (see `Tree::next_task`).
-            JumpNext => match self.next {
-                Some(id) => self.select(id),
-                None => self.info("nothing to do in this tab 🎉"),
-            },
+            Ranking => {
+                let r = crate::ranking::Ranking::new(&self.repo)?;
+                if r.items.is_empty() {
+                    self.info("nothing to do 🎉");
+                } else {
+                    self.mode = Mode::Ranking(Box::new(r));
+                }
+            }
             JumpActive => match self.active.as_ref().and_then(|s| s.task) {
                 Some(task) => {
                     let tab = self.active.as_ref().map(|s| s.tab);
