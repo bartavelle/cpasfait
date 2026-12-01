@@ -140,6 +140,11 @@ fn work_toggle_and_commands() {
     assert_eq!(app.detail_sessions.len(), 1);
     assert_eq!(app.detail_sessions[0].note, "drafting");
     assert_eq!(app.detail_sessions[0].duration_ms(0), 90_000);
+    // Done: work on it stops.
+    press(&mut app, "sx");
+    assert!(app.active.is_none());
+    assert_eq!(message(&app), "done: stopped working on it");
+    press(&mut app, "x");
 
     press(&mut app, ":due 2030-01-02<enter>:tag +work urgent<enter>:prio 2<enter>");
     let t = app.repo.task(app.selected().unwrap()).unwrap();

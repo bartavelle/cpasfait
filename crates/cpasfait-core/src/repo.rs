@@ -306,10 +306,13 @@ impl Repo {
     // ---------------------------------------------------------------- writes
 
     /// Record local edits atomically: stamps each with the clock, logs and applies it.
+    /// Marking a task done also stops this device's work on it (or on one of
+    /// its subtasks).
     pub fn commit(&mut self, edits: Vec<Edit>) -> Result<()> {
         if edits.is_empty() {
             return Ok(());
         }
+        let edits = self.stop_work_on_done(edits)?;
         let now = (self.now)();
         let device = self.device;
         let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -352,6 +355,43 @@ impl Repo {
         )?;
         tx.commit()?;
         Ok(())
+    }
+
+    /// `edits`, plus the end of this device's running sessions on the tasks
+    /// they mark done (and on their subtasks).
+    fn stop_work_on_done(&self, mut edits: Vec<Edit>) -> Result<Vec<Edit>> {
+        let done: Vec<(TabId, TaskId)> = edits
+            .iter()
+            .filter(|(_, _, c)| matches!(c, Change::TaskStatus(Status::Done)))
+            .map(|(tab, e, _)| (*tab, TaskId(*e)))
+            .collect();
+        if done.is_empty() {
+            return Ok(edits);
+        }
+        let open = self.open_sessions_of_device()?;
+        if open.is_empty() {
+            return Ok(edits);
+        }
+        let mut stopped: Vec<TaskId> = vec![];
+        let mut trees: std::collections::HashMap<TabId, Tree> = Default::default();
+        for (tab, task) in done {
+            stopped.push(task);
+            let tree = match trees.entry(tab) {
+                std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
+                std::collections::hash_map::Entry::Vacant(e) => e.insert(self.structure(tab)?),
+            };
+            stopped.extend(tree.descendants(task));
+        }
+        let now = self.now_ms();
+        for s in open {
+            let ending = edits
+                .iter()
+                .any(|(_, e, c)| *e == s.id.0 && matches!(c, Change::SessionEnd(_)));
+            if !ending && s.task.is_some_and(|t| stopped.contains(&t)) {
+                edits.push((s.tab, s.id.0, Change::SessionEnd(Some(now))));
+            }
+        }
+        Ok(edits)
     }
 
     fn edit1(&mut self, tab: TabId, entity: impl Entity, change: Change) -> Result<()> {

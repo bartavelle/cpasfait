@@ -683,3 +683,30 @@ fn notes() {
     r.rebuild().unwrap();
     assert_eq!(r.dump_model().unwrap(), before);
 }
+
+#[test]
+fn marking_done_stops_work() {
+    let (mut r, time) = repo_with_clock();
+    let tab = r.create_tab("work").unwrap();
+    let a = r.add_task(tab, Place::LastChildOf(None), "a").unwrap();
+    let sub = r.add_task(tab, Place::LastChildOf(Some(a)), "sub").unwrap();
+    let b = r.add_task(tab, Place::LastChildOf(None), "b").unwrap();
+    let t0 = time.load(Ordering::SeqCst);
+
+    // Another task done: still running.
+    r.start_work(a).unwrap();
+    r.set_status(b, Status::Done).unwrap();
+    assert!(r.active_session().unwrap().is_some());
+    // The running task done: stopped then.
+    time.store(t0 + 60_000, Ordering::SeqCst);
+    r.toggle_done(a).unwrap();
+    assert!(r.active_session().unwrap().is_none());
+    assert_eq!(r.sessions_for_task(a).unwrap()[0].end, Some(t0 + 60_000));
+    // Undone: not restarted.
+    r.toggle_done(a).unwrap();
+    assert!(r.active_session().unwrap().is_none());
+    // A parent of the running task done: stopped too.
+    r.start_work(sub).unwrap();
+    r.set_status(a, Status::Done).unwrap();
+    assert!(r.active_session().unwrap().is_none());
+}

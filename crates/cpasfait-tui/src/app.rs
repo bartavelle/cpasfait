@@ -920,8 +920,12 @@ impl App {
             }
             ToggleDone => {
                 if let Some(id) = sel {
+                    let running = self.active.is_some();
                     self.repo.toggle_done(id)?;
                     self.refresh()?;
+                    if running && self.active.is_none() {
+                        self.info("done: stopped working on it");
+                    }
                     if self.hide_done {
                         // The task may have disappeared; stay at the same index.
                         self.move_cursor(0);
