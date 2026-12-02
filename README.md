@@ -11,6 +11,7 @@ and devices.
 | `cpasfait-core` | model, op log, SQLite storage, sync. No UI. |
 | `cpasfait-tui` | the `cpasfait` terminal UI |
 | `cpasfait-tools` | `cpasfait-next`, `cpasfait-report`, `cpasfait-notify`, `cpasfait-key` and `cpasfait-gdrive` |
+| `cpasfait-mcp` | `cpasfait-mcp`, an MCP server so AI agents can read and change the list |
 | `cpasfait-ffi` | the core for the mobile apps (Kotlin bindings with UniFFI): see its [README](crates/cpasfait-ffi/README.md) |
 
 See `docs/architecture.md` for the design and `docs/format.md` for the data and sync format.
@@ -277,6 +278,60 @@ cpasfait-report last-week --by tab,task,tags --me
   tags too: tag a project's parent task and all its subtasks count for it.
 - `--me`: only your time; shared tabs also hold the other members' sessions.
 - Running sessions count up to now.
+
+### AI agents (MCP)
+
+`cpasfait-mcp [--db PATH] [--read-only]` is a [Model Context
+Protocol](https://modelcontextprotocol.io) server on stdio: an agent (opencode,
+Claude Code, …) can read and change the todo list with it. Install it with
+`cargo install --path crates/cpasfait-mcp`.
+
+| tool | does |
+|---|---|
+| `list_tabs` | the tabs, with their number of open tasks |
+| `list_todo` | what to do: the actionable tasks of all tabs (or one), best score first, like `g` |
+| `list_tasks` | the tree of a tab or of all tabs, or the tasks matching a text |
+| `get_task` | everything about a task: fields, parents, subtasks, requirements, description, notes, time worked |
+| `add_task` | a new task (or subtask), with its fields |
+| `update_task` | change title, status, priority, due date, description, tags, requirements, in one go |
+| `add_note` | a dated note on a task |
+| `move_task` | under another parent, to the top level, or to another tab |
+| `delete_task` | delete a task and its subtasks (`u` undoes it in the TUI) |
+| `start_work`, `stop_work` | the work timer |
+
+The tools that only read are exactly those named `list_*` and `get_*`, so a
+client can let them run and ask you before any change. With
+[opencode](https://opencode.ai/docs/mcp-servers/), in `opencode.json`
+(`~/.config/opencode/opencode.json` for all projects):
+
+```jsonc
+{
+  "$schema": "https://opencode.ai/config.json",
+  "mcp": {
+    "servers": {
+      "cpasfait": { "type": "local", "command": ["cpasfait-mcp"] }
+    }
+  },
+  "permissions": [
+    // The last matching rule wins: ask for every cpasfait tool, except reading.
+    { "action": "cpasfait_*", "resource": "*", "effect": "ask" },
+    { "action": "cpasfait_list_*", "resource": "*", "effect": "allow" },
+    { "action": "cpasfait_get_*", "resource": "*", "effect": "allow" }
+  ]
+}
+```
+
+opencode then shows each change (tool and arguments) and waits for you to
+accept it. Answer "once": "always" saves an allow rule and stops asking. To
+never let an agent change anything, run `cpasfait-mcp --read-only`, which
+offers only the reading tools and opens the database read-only. In Claude Code:
+`claude mcp add cpasfait -- cpasfait-mcp`. It asks before each tool call;
+allowing `mcp__cpasfait__list_tabs`, `mcp__cpasfait__list_todo`,
+`mcp__cpasfait__list_tasks` and `mcp__cpasfait__get_task` in its settings'
+`permissions.allow` lets reads through.
+
+Changes go to the local database, like the TUI's: a running TUI shows them at
+once, and its next sync (within a minute) shares them.
 
 ## Development
 

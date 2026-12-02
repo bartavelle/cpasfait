@@ -786,6 +786,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "cpasfait-mcp"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "cpasfait-core",
+ "jiff",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "cpasfait-tools"
 version = "0.1.0"
 dependencies = [

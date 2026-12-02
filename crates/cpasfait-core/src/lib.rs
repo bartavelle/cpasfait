@@ -33,5 +33,5 @@ pub use model::{
     TAB_SETTINGS, TabInfo, TabSettings, Task,
 };
 pub use op::{Change, Op, Status};
-pub use repo::{DueNotice, Moved, Place, Repo};
+pub use repo::{DueNotice, Moved, Place, Ranked, Repo};
 pub use tree::{Row, Tree};

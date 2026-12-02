@@ -157,6 +157,16 @@ pub struct DueNotice {
     pub due: crate::due::Due,
 }
 
+/// An actionable task, as listed by [`Repo::ranking`].
+#[derive(Clone, Debug)]
+pub struct Ranked {
+    pub task: Task,
+    pub tab_name: String,
+    /// Titles of the task's ancestors, outermost first.
+    pub path: Vec<String>,
+    pub score: crate::score::Score,
+}
+
 /// Result of [`Repo::move_to_tab`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Moved {
@@ -1660,6 +1670,33 @@ impl Repo {
     pub fn next_task(&self, tab: TabId) -> Result<Option<Task>> {
         let tree = self.structure(tab)?;
         tree.next_task().map(|id| self.task(id)).transpose()
+    }
+
+    /// The actionable tasks of all tabs ([`Tree::ranked`] for each tab),
+    /// merged: by decreasing score, then earliest due date (none last), then
+    /// tab order and each tab's own order.
+    pub fn ranking(&self) -> Result<Vec<Ranked>> {
+        let mut items = vec![];
+        for (tab_idx, tab) in self.tabs()?.into_iter().enumerate() {
+            let tree = self.tree(tab.id)?;
+            for (rank, (id, score)) in tree.ranked().into_iter().enumerate() {
+                let Some(t) = tree.get(id) else { continue };
+                let mut path: Vec<String> = tree.path(id).into_iter().map(str::to_owned).collect();
+                path.pop();
+                let key = (std::cmp::Reverse(score.total()), t.due.is_none(), t.due, tab_idx, rank);
+                items.push((
+                    key,
+                    Ranked {
+                        task: t.clone(),
+                        tab_name: tab.name.clone(),
+                        path,
+                        score,
+                    },
+                ));
+            }
+        }
+        items.sort_by_key(|(k, _)| *k);
+        Ok(items.into_iter().map(|(_, r)| r).collect())
     }
 
     /// The tree of a tab without titles, notes and tags (fast; for ranking and
