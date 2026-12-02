@@ -6,10 +6,15 @@
 //! Tools that only read are named `list_*` and `get_*`, so that a client can
 //! let them run and ask the user before anything else (opencode:
 //! `permissions`, Claude Code: `permissions.allow`); see the README.
+//!
+//! A configuration file ([`policy`]) says, per database, which tools the
+//! agent may use in which tab.
 
+pub mod policy;
 mod tools;
 
 use cpasfait_core::Repo;
+use policy::Policy;
 use serde_json::{Value, json};
 
 /// Protocol versions this server speaks, newest first.
@@ -29,17 +34,17 @@ deliberate, and prefer one update_task call over several.";
 
 pub struct Server {
     repo: Repo,
-    read_only: bool,
+    policy: Policy,
     tz: jiff::tz::TimeZone,
 }
 
 impl Server {
-    /// `read_only`: only offer the tools that read (the repo may then be
-    /// opened read-only).
-    pub fn new(repo: Repo, read_only: bool) -> Server {
+    /// `policy`: what the agent may do, tab by tab. The repo may be opened
+    /// read-only when the policy only allows reading.
+    pub fn new(repo: Repo, policy: Policy) -> Server {
         Server {
             repo,
-            read_only,
+            policy,
             tz: jiff::tz::TimeZone::system(),
         }
     }
@@ -80,7 +85,7 @@ impl Server {
         let result = match method {
             "initialize" => Ok(self.initialize(&params)),
             "ping" => Ok(json!({})),
-            "tools/list" => Ok(json!({ "tools": tools::list(self.read_only) })),
+            "tools/list" => Ok(json!({ "tools": tools::list(&self.policy) })),
             "tools/call" => self.call(&params),
             other => Err((-32601, format!("unknown method {other}"))),
         };
@@ -112,7 +117,7 @@ impl Server {
             .get("name")
             .and_then(Value::as_str)
             .ok_or((-32602, "missing tool name".to_owned()))?;
-        if !tools::exists(name, self.read_only) {
+        if !tools::exists(name, &self.policy) {
             return Err((-32602, format!("unknown tool {name}")));
         }
         let args = match params.get("arguments") {

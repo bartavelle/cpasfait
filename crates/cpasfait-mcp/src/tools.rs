@@ -1,9 +1,10 @@
 //! The tools: their descriptions, input schemas and implementations.
 
 use crate::Server;
-use anyhow::{Context, Result, bail};
+use crate::policy::{Policy, Tools};
+use anyhow::{Context, Result, anyhow, bail};
 use cpasfait_core::score::{PRIORITY_MAX, PRIORITY_MIN};
-use cpasfait_core::{Change, DepState, Place, Repo, Status, TabInfo, Task, TaskId};
+use cpasfait_core::{Change, DepState, Place, Repo, Status, TabId, TabInfo, Task, TaskId};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -170,17 +171,36 @@ const TOOLS: &[Tool] = &[
     },
 ];
 
-fn offered(read_only: bool) -> impl Iterator<Item = &'static Tool> {
-    TOOLS.iter().filter(move |t| t.read_only || !read_only)
+/// Number of tools.
+pub fn count() -> usize {
+    TOOLS.len()
 }
 
-pub fn exists(name: &str, read_only: bool) -> bool {
-    offered(read_only).any(|t| t.name == name)
+pub fn index(name: &str) -> Option<usize> {
+    TOOLS.iter().position(|t| t.name == name)
 }
 
-/// `tools/list`.
-pub fn list(read_only: bool) -> Vec<Value> {
-    offered(read_only)
+pub fn name(i: usize) -> &'static str {
+    TOOLS[i].name
+}
+
+/// Whether tool `i` only reads.
+pub fn reads(i: usize) -> bool {
+    TOOLS[i].read_only
+}
+
+fn offered(policy: &Policy) -> impl Iterator<Item = &'static Tool> {
+    let tools = policy.offered();
+    TOOLS.iter().filter(move |t| tools.has(t.name))
+}
+
+pub fn exists(name: &str, policy: &Policy) -> bool {
+    offered(policy).any(|t| t.name == name)
+}
+
+/// `tools/list`: the tools allowed in at least one tab.
+pub fn list(policy: &Policy) -> Vec<Value> {
+    offered(policy)
         .map(|t| {
             json!({
                 "name": t.name,
@@ -238,11 +258,16 @@ struct IdArg {
 
 fn list_tabs(s: &mut Server, NoArgs {}: NoArgs) -> Result<String> {
     let mut out = String::new();
-    for tab in s.repo.tabs()? {
+    for tab in tabs_for(s, "list_tabs")? {
         let tree = s.repo.structure(tab.id)?;
         let open = tree.iter().filter(|t| !t.is_done()).count();
         let remote = tab.remote.as_ref().map(|r| format!(" · synced ({r})")).unwrap_or_default();
-        writeln!(out, "{} · {open} open tasks{remote} · id {}", tab.name, tab.id)?;
+        let allowed = s.policy.for_tab(&tab).describe();
+        writeln!(
+            out,
+            "{} · {open} open tasks{remote} · you may use: {allowed} · id {}",
+            tab.name, tab.id
+        )?;
     }
     Ok(nothing_if_empty(out, "no tabs"))
 }
@@ -255,13 +280,16 @@ struct ListTodo {
 }
 
 fn list_todo(s: &mut Server, a: ListTodo) -> Result<String> {
-    let tab = a.tab.as_deref().map(|t| s.repo.find_tab(t)).transpose()?;
+    let tabs: Vec<TabId> = match &a.tab {
+        Some(t) => vec![find_tab(s, t, "list_todo")?.id],
+        None => tabs_for(s, "list_todo")?.into_iter().map(|t| t.id).collect(),
+    };
     let limit = a.limit.unwrap_or(20).max(1);
     let all: Vec<_> = s
         .repo
         .ranking()?
         .into_iter()
-        .filter(|r| tab.as_ref().is_none_or(|t| t.id == r.task.tab))
+        .filter(|r| tabs.contains(&r.task.tab))
         .collect();
     let mut out = String::new();
     for r in all.iter().take(limit) {
@@ -288,8 +316,8 @@ struct ListTasks {
 
 fn list_tasks(s: &mut Server, a: ListTasks) -> Result<String> {
     let tabs = match &a.tab {
-        Some(t) => vec![s.repo.find_tab(t)?],
-        None => s.repo.tabs()?,
+        Some(t) => vec![find_tab(s, t, "list_tasks")?],
+        None => tabs_for(s, "list_tasks")?,
     };
     let query = a.query.as_deref().map(str::trim).filter(|q| !q.is_empty());
     let mut out = String::new();
@@ -330,9 +358,9 @@ fn list_tasks(s: &mut Server, a: ListTasks) -> Result<String> {
 }
 
 fn get_task(s: &mut Server, a: IdArg) -> Result<String> {
-    let id = task_id(&s.repo, &a.id)?;
-    let t = s.repo.task(id)?;
-    let tab = tab_of(&s.repo, &t)?;
+    let t = s.repo.task(task_id(s, &a.id)?)?;
+    let id = t.id;
+    let tab = allowed(s, t.tab, "get_task")?;
     let tree = s.repo.tree(t.tab)?;
     let mut out = String::new();
     writeln!(out, "title: {}", t.title)?;
@@ -377,8 +405,12 @@ fn get_task(s: &mut Server, a: IdArg) -> Result<String> {
                 DepState::Deleted => "deleted",
                 DepState::Missing | DepState::UnknownTab => "unknown here",
             };
-            let title = d.title.as_deref().unwrap_or("?");
-            writeln!(out, "{label}: {title} ({state}) · id {}", d.task)?;
+            if d.tab.is_some_and(|tab| visible(s, tab)) {
+                let title = d.title.as_deref().unwrap_or("?");
+                writeln!(out, "{label}: {title} ({state}) · id {}", d.task)?;
+            } else {
+                writeln!(out, "{label}: a task you cannot see ({state})")?;
+            }
         }
     }
     let children = tree.children(Some(id));
@@ -437,29 +469,25 @@ struct AddTask {
 fn add_task(s: &mut Server, a: AddTask) -> Result<String> {
     let title = one_line(&a.title)?;
     // Check everything before creating the task.
-    let parent = a.parent.as_deref().map(|p| live_task(&s.repo, p)).transpose()?;
+    let parent = a.parent.as_deref().map(|p| live_task(s, p)).transpose()?;
     let tab = match (&parent, &a.tab) {
         (Some(p), Some(t)) => {
-            let tab = s.repo.find_tab(t)?;
+            let tab = find_tab(s, t, "add_task")?;
             if tab.id != p.tab {
-                bail!("the parent is in another tab ({})", tab_of(&s.repo, p)?.name);
+                bail!("the parent is in another tab");
             }
             tab
         }
-        (Some(p), None) => tab_of(&s.repo, p)?,
-        (None, Some(t)) => s.repo.find_tab(t)?,
-        (None, None) => only_tab(&s.repo)?,
+        (Some(p), None) => allowed(s, p.tab, "add_task")?,
+        (None, Some(t)) => find_tab(s, t, "add_task")?,
+        (None, None) => only_tab(s, "add_task")?,
     };
     if let Some(p) = a.priority {
         check_priority(p)?;
     }
     let due = a.due.as_deref().map(|d| due(&s.repo, d)).transpose()?;
     let tags = a.tags.iter().map(|t| tag(t)).collect::<Result<Vec<_>>>()?;
-    let requires = a
-        .requires
-        .iter()
-        .map(|r| task_id(&s.repo, r))
-        .collect::<Result<Vec<_>>>()?;
+    let requires = a.requires.iter().map(|r| task_id(s, r)).collect::<Result<Vec<_>>>()?;
 
     let id = s
         .repo
@@ -511,7 +539,7 @@ struct UpdateTask {
 }
 
 fn update_task(s: &mut Server, a: UpdateTask) -> Result<String> {
-    let t = live_task(&s.repo, &a.id)?;
+    let t = task_for(s, &a.id, "update_task")?;
     let (tab, id) = (t.tab, t.id);
     let mut edits = vec![];
     let mut changed = vec![];
@@ -547,7 +575,7 @@ fn update_task(s: &mut Server, a: UpdateTask) -> Result<String> {
     }
     for (list, on) in [(&a.add_requires, true), (&a.remove_requires, false)] {
         for r in list {
-            let r = task_id(&s.repo, r)?;
+            let r = task_id(s, r)?;
             edits.push(s.repo.blocked_by_edit(id, r, on)?);
         }
         if !list.is_empty() {
@@ -570,7 +598,7 @@ struct AddNote {
 }
 
 fn add_note(s: &mut Server, a: AddNote) -> Result<String> {
-    let t = live_task(&s.repo, &a.id)?;
+    let t = task_for(s, &a.id, "add_note")?;
     s.repo.add_note(t.id, &a.text)?;
     Ok(format!("note added to \"{}\"", t.title))
 }
@@ -584,29 +612,28 @@ struct MoveTask {
 }
 
 fn move_task(s: &mut Server, a: MoveTask) -> Result<String> {
-    let t = live_task(&s.repo, &a.id)?;
-    let parent = a.parent.as_deref().map(|p| live_task(&s.repo, p)).transpose()?;
+    let t = task_for(s, &a.id, "move_task")?;
+    let parent = a.parent.as_deref().map(|p| live_task(s, p)).transpose()?;
     let to = match (&a.tab, &parent) {
-        (Some(tab), _) => s.repo.find_tab(tab)?.id,
-        (None, Some(p)) => p.tab,
-        (None, None) => t.tab,
+        (Some(tab), _) => find_tab(s, tab, "move_task")?,
+        (None, Some(p)) => allowed(s, p.tab, "move_task")?,
+        (None, None) => allowed(s, t.tab, "move_task")?,
     };
     if let Some(p) = &parent
-        && p.tab != to
+        && p.tab != to.id
     {
         bail!("the parent is not in that tab");
     }
     let place = Place::LastChildOf(parent.as_ref().map(|p| p.id));
-    let to_name = s.repo.tabs()?.into_iter().find(|x| x.id == to).map(|x| x.name);
     let where_ = match &parent {
         Some(p) => format!("under \"{}\"", p.title),
-        None => format!("to the top of {}", to_name.unwrap_or_default()),
+        None => format!("to the top of {}", to.name),
     };
-    if to == t.tab {
+    if to.id == t.tab {
         s.repo.move_task(t.id, place)?;
         return Ok(format!("moved \"{}\" {where_}", t.title));
     }
-    let moved = s.repo.move_to_tab(t.id, to, place)?;
+    let moved = s.repo.move_to_tab(t.id, to.id, place)?;
     Ok(format!(
         "moved \"{}\" {where_} ({}, {}) · new id {}",
         t.title,
@@ -617,7 +644,7 @@ fn move_task(s: &mut Server, a: MoveTask) -> Result<String> {
 }
 
 fn delete_task(s: &mut Server, a: IdArg) -> Result<String> {
-    let t = live_task(&s.repo, &a.id)?;
+    let t = task_for(s, &a.id, "delete_task")?;
     let sub = s.repo.structure(t.tab)?.descendants(t.id).len();
     s.repo.delete_task(t.id)?;
     let with = match sub {
@@ -629,60 +656,156 @@ fn delete_task(s: &mut Server, a: IdArg) -> Result<String> {
 }
 
 fn start_work(s: &mut Server, a: IdArg) -> Result<String> {
-    let t = live_task(&s.repo, &a.id)?;
+    let t = task_for(s, &a.id, "start_work")?;
+    // This stops the work running here, which may be in another tab.
+    if let Some(running) = s.repo.active_session()?
+        && running.tab != t.tab
+    {
+        let tools = tab_tools(s, running.tab)?;
+        if !tools.has("start_work") && !tools.has("stop_work") {
+            bail!("work is running in a tab where you may not stop it");
+        }
+    }
     s.repo.start_work(t.id)?;
     Ok(format!("working on \"{}\"", t.title))
 }
 
 fn stop_work(s: &mut Server, NoArgs {}: NoArgs) -> Result<String> {
-    let running = s.repo.active_session()?;
-    let stopped = s.repo.stop_work()?;
-    if stopped.is_empty() {
+    let Some(running) = s.repo.active_session()? else {
         return Ok("no work was running".into());
+    };
+    if !tab_tools(s, running.tab)?.has("stop_work") {
+        bail!("work is running in a tab where you may not stop it");
     }
+    s.repo.stop_work()?;
     let title = running
-        .and_then(|r| r.task)
+        .task
         .and_then(|t| s.repo.task(t).ok())
         .map(|t| format!(" on \"{}\"", t.title))
         .unwrap_or_default();
     Ok(format!("stopped working{title}"))
 }
 
-// ------------------------------------------------------------------ helpers
+// --------------------------------------------------------------- permissions
 
-fn task_id(repo: &Repo, s: &str) -> Result<TaskId> {
-    let id: TaskId = s.trim().parse().with_context(|| format!("bad task id {s:?}"))?;
-    repo.task(id).with_context(|| format!("no task {id}"))?;
-    Ok(id)
+/// What the agent may do in `tab` (nothing in a tab that is not open here).
+fn tab_tools(s: &Server, tab: TabId) -> Result<Tools> {
+    Ok(s.repo
+        .tabs()?
+        .iter()
+        .find(|t| t.id == tab)
+        .map(|t| s.policy.for_tab(t))
+        .unwrap_or(Tools::NONE))
 }
 
-/// A task that is not deleted (nor under a deleted task).
-fn live_task(repo: &Repo, s: &str) -> Result<Task> {
-    let t = repo.task(task_id(repo, s)?)?;
-    if t.deleted || !repo.structure(t.tab)?.contains(t.id) {
-        bail!("task \"{}\" is deleted", t.title);
-    }
-    Ok(t)
+/// Whether the agent may do anything in `tab`: a tab with no tool allowed
+/// is hidden, its tasks unknown.
+fn visible(s: &Server, tab: TabId) -> bool {
+    tab_tools(s, tab).is_ok_and(|t| !t.is_empty())
 }
 
-fn tab_of(repo: &Repo, t: &Task) -> Result<TabInfo> {
-    repo.tabs()?
+/// The tabs where `tool` is allowed.
+fn tabs_for(s: &Server, tool: &str) -> Result<Vec<TabInfo>> {
+    Ok(s.repo
+        .tabs()?
         .into_iter()
-        .find(|x| x.id == t.tab)
-        .context("the task's tab is closed")
+        .filter(|t| s.policy.for_tab(t).has(tool))
+        .collect())
 }
 
-fn only_tab(repo: &Repo) -> Result<TabInfo> {
-    let tabs = repo.tabs()?;
+fn not_allowed(s: &Server, tool: &str, tab: &TabInfo) -> anyhow::Error {
+    anyhow!(
+        "{tool} is not allowed in tab {} (allowed there: {})",
+        tab.name,
+        s.policy.for_tab(tab).describe()
+    )
+}
+
+/// `tab`, when `tool` is allowed there.
+fn allowed(s: &Server, tab: TabId, tool: &str) -> Result<TabInfo> {
+    let info = s
+        .repo
+        .tabs()?
+        .into_iter()
+        .find(|t| t.id == tab)
+        .context("the task's tab is closed")?;
+    let tools = s.policy.for_tab(&info);
+    if tools.is_empty() {
+        bail!("no such tab");
+    }
+    if !tools.has(tool) {
+        return Err(not_allowed(s, tool, &info));
+    }
+    Ok(info)
+}
+
+/// A tab by id, exact name or unique case-insensitive name prefix, among
+/// the visible ones; `tool` must be allowed there.
+fn find_tab(s: &Server, query: &str, tool: &str) -> Result<TabInfo> {
+    let tabs: Vec<TabInfo> = s
+        .repo
+        .tabs()?
+        .into_iter()
+        .filter(|t| !s.policy.for_tab(t).is_empty())
+        .collect();
+    let q = query.trim();
+    let found = match tabs.iter().find(|t| t.id.to_string() == q || t.name == q) {
+        Some(t) => t.clone(),
+        None => {
+            let lower = q.to_lowercase();
+            let m: Vec<&TabInfo> = tabs.iter().filter(|t| t.name.to_lowercase().starts_with(&lower)).collect();
+            match m.as_slice() {
+                [t] => (*t).clone(),
+                [] => bail!("no tab {q:?}"),
+                _ => bail!("ambiguous tab {q:?}"),
+            }
+        }
+    };
+    if !s.policy.for_tab(&found).has(tool) {
+        return Err(not_allowed(s, tool, &found));
+    }
+    Ok(found)
+}
+
+/// The tab for a new task when none is given: the only one where `tool` is allowed.
+fn only_tab(s: &Server, tool: &str) -> Result<TabInfo> {
+    let tabs = tabs_for(s, tool)?;
     match tabs.as_slice() {
         [one] => Ok(one.clone()),
-        [] => bail!("there is no tab"),
+        [] => bail!("{tool} is allowed in no tab"),
         many => bail!(
             "several tabs, give `tab` (or `parent`): {}",
             many.iter().map(|t| t.name.as_str()).collect::<Vec<_>>().join(", ")
         ),
     }
 }
+
+/// A task the agent can see (possibly deleted).
+fn task_id(s: &Server, text: &str) -> Result<TaskId> {
+    let id: TaskId = text.trim().parse().with_context(|| format!("bad task id {text:?}"))?;
+    match s.repo.task(id) {
+        Ok(t) if visible(s, t.tab) => Ok(id),
+        _ => bail!("no task {id}"),
+    }
+}
+
+/// A task the agent can see, not deleted (nor under a deleted task).
+fn live_task(s: &Server, text: &str) -> Result<Task> {
+    let t = s.repo.task(task_id(s, text)?)?;
+    if t.deleted || !s.repo.structure(t.tab)?.contains(t.id) {
+        bail!("task \"{}\" is deleted", t.title);
+    }
+    Ok(t)
+}
+
+/// [`live_task`], in a tab where `tool` is allowed.
+fn task_for(s: &Server, text: &str, tool: &str) -> Result<Task> {
+    let t = live_task(s, text)?;
+    allowed(s, t.tab, tool)?;
+    Ok(t)
+}
+
+// ------------------------------------------------------------------ helpers
 
 fn one_line(title: &str) -> Result<String> {
     let t = title.split_whitespace().collect::<Vec<_>>().join(" ");

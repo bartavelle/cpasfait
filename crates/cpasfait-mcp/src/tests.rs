@@ -1,5 +1,6 @@
 use super::*;
 use cpasfait_core::TabId;
+use policy::Tools;
 
 /// 2026-12-02 12:00 UTC.
 const NOW: i64 = 1_796_212_800_000;
@@ -9,7 +10,7 @@ fn server() -> (Server, TabId) {
     repo.set_now(|| NOW);
     repo.set_user("me").unwrap();
     let tab = repo.create_tab("Work").unwrap();
-    let mut s = Server::new(repo, false);
+    let mut s = Server::new(repo, Policy::full());
     s.set_tz(jiff::tz::TimeZone::UTC);
     (s, tab)
 }
@@ -83,7 +84,9 @@ fn tool_names_tell_what_only_reads() {
         assert_eq!(t["annotations"]["readOnlyHint"], reads, "{name}");
         assert_eq!(t["inputSchema"]["type"], "object", "{name}");
     }
-    let mut ro = Server::new(Repo::open_in_memory().unwrap(), true);
+    let mut policy = Policy::full();
+    policy.cap(Tools::reads());
+    let mut ro = Server::new(Repo::open_in_memory().unwrap(), policy);
     let tools = rpc(&mut ro, "tools/list", json!({}))["result"]["tools"].clone();
     let names: Vec<&str> = tools.as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
     assert_eq!(names, ["list_tabs", "list_todo", "list_tasks", "get_task"]);
@@ -128,7 +131,7 @@ fn add_list_and_read_tasks() {
     assert!(one.ends_with("… and 1 more (raise `limit`)\n"), "{one}");
 
     let tabs = ok(&mut s, "list_tabs", json!({}));
-    assert!(tabs.starts_with("Work · 3 open tasks · id "), "{tabs}");
+    assert!(tabs.starts_with("Work · 3 open tasks · you may use: full access · id "), "{tabs}");
 
     let task = ok(&mut s, "get_task", json!({ "id": report }));
     for want in [
@@ -213,4 +216,78 @@ fn several_tabs_notes_moves_work_and_deletion() {
     assert!(fails(&mut s, "update_task", json!({ "id": c, "title": "x" })).contains("is deleted"));
     assert!(ok(&mut s, "get_task", json!({ "id": p })).contains("deleted: yes"));
     assert_eq!(ok(&mut s, "list_todo", json!({})), "nothing to do");
+}
+
+/// Each tab allows its own tools; tabs with none are hidden.
+#[test]
+fn permissions_per_tab() {
+    let mut repo = Repo::open_in_memory().unwrap();
+    repo.set_now(|| NOW);
+    let work = repo.create_tab("Work").unwrap();
+    let home = repo.create_tab("Home").unwrap();
+    let secret = repo.create_tab("Secret").unwrap();
+    let inbox = repo.create_tab("Inbox").unwrap();
+    let w = repo.add_task(work, cpasfait_core::Place::LastChildOf(None), "Report").unwrap();
+    let h = repo.add_task(home, cpasfait_core::Place::LastChildOf(None), "Dishes").unwrap();
+    let x = repo.add_task(secret, cpasfait_core::Place::LastChildOf(None), "Gift for Alice").unwrap();
+    repo.set_blocked_by(w, x, true).unwrap();
+    repo.start_work(x).unwrap();
+    let config = format!(
+        "databases:
+  db:
+    default: readonly
+    tabs:
+      Work: fullaccess
+      Secret: none
+      {inbox}: [add_task]
+"
+    );
+    let policy = policy::select_from(&config, None).unwrap().policy;
+    let mut s = Server::new(repo, policy);
+    s.set_tz(jiff::tz::TimeZone::UTC);
+    let (w, h, x) = (w.to_string(), h.to_string(), x.to_string());
+
+    // All tools are offered: each is allowed somewhere.
+    let tools = rpc(&mut s, "tools/list", json!({}))["result"]["tools"].as_array().unwrap().len();
+    assert_eq!(tools, 11);
+
+    let tabs = ok(&mut s, "list_tabs", json!({}));
+    let tabs: Vec<&str> = tabs.lines().map(|l| l.split(" · id").next().unwrap()).collect();
+    assert_eq!(
+        tabs,
+        [
+            "Work · 1 open tasks · you may use: full access",
+            "Home · 1 open tasks · you may use: read only",
+        ]
+    );
+    let todo = ok(&mut s, "list_todo", json!({}));
+    assert!(todo.contains("Dishes") && !todo.contains("Gift"), "{todo}");
+    let all = ok(&mut s, "list_tasks", json!({ "query": "i" }));
+    assert!(all.contains("Dishes") && !all.contains("Gift"), "{all}");
+
+    // Hidden: as if it did not exist.
+    assert_eq!(fails(&mut s, "get_task", json!({ "id": x })), format!("no task {x}"));
+    assert_eq!(fails(&mut s, "list_tasks", json!({ "tab": "secret" })), "no tab \"secret\"");
+    assert!(ok(&mut s, "get_task", json!({ "id": w })).contains("requires: a task you cannot see (todo)\n"));
+    assert!(fails(&mut s, "update_task", json!({ "id": w, "add_requires": [x] })).contains("no task"));
+    // Work runs on a hidden task: it is not the agent's to stop.
+    assert!(fails(&mut s, "stop_work", json!({})).contains("may not stop it"));
+    assert!(fails(&mut s, "start_work", json!({ "id": w })).contains("may not stop it"));
+
+    // Read only.
+    let e = fails(&mut s, "update_task", json!({ "id": h, "title": "x" }));
+    assert_eq!(e, "update_task is not allowed in tab Home (allowed there: read only)");
+    assert!(fails(&mut s, "add_task", json!({ "title": "x", "tab": "home" })).contains("add_task is not allowed in tab Home"));
+    assert!(fails(&mut s, "move_task", json!({ "id": w, "parent": null, "tab": "home" })).contains("not allowed in tab Home"));
+    assert!(fails(&mut s, "move_task", json!({ "id": h, "parent": w })).contains("not allowed in tab Home"));
+
+    // Full access.
+    ok(&mut s, "update_task", json!({ "id": w, "priority": 1 }));
+    ok(&mut s, "add_note", json!({ "id": w, "text": "started" }));
+
+    // Write only: tasks can be added, not read (nor is the tab listed).
+    let added = ok(&mut s, "add_task", json!({ "title": "Call Bob", "tab": "inbox" }));
+    let bob = id_in(&added);
+    assert!(fails(&mut s, "get_task", json!({ "id": bob })).contains("get_task is not allowed in tab Inbox"));
+    assert!(fails(&mut s, "add_task", json!({ "title": "x" })).contains("several tabs"));
 }

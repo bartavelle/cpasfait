@@ -12,6 +12,7 @@ cpasfait-core.workspace = true
 jiff = "1.0.1"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
+serde_yaml_ng = "0.10.0"
 
 [lints]
 workspace = true

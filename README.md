@@ -281,10 +281,10 @@ cpasfait-report last-week --by tab,task,tags --me
 
 ### AI agents (MCP)
 
-`cpasfait-mcp [--db PATH] [--read-only]` is a [Model Context
-Protocol](https://modelcontextprotocol.io) server on stdio: an agent (opencode,
-Claude Code, …) can read and change the todo list with it. Install it with
-`cargo install --path crates/cpasfait-mcp`.
+`cpasfait-mcp [--config FILE] [--db NAME|PATH] [--read-only] [--check]` is a
+[Model Context Protocol](https://modelcontextprotocol.io) server on stdio: an
+agent (opencode, Claude Code, …) can read and change the todo list with it.
+Install it with `cargo install --path crates/cpasfait-mcp`.
 
 | tool | does |
 |---|---|
@@ -322,9 +322,7 @@ client can let them run and ask you before any change. With
 ```
 
 opencode then shows each change (tool and arguments) and waits for you to
-accept it. Answer "once": "always" saves an allow rule and stops asking. To
-never let an agent change anything, run `cpasfait-mcp --read-only`, which
-offers only the reading tools and opens the database read-only. In Claude Code:
+accept it. Answer "once": "always" saves an allow rule and stops asking. In Claude Code:
 `claude mcp add cpasfait -- cpasfait-mcp`. It asks before each tool call;
 allowing `mcp__cpasfait__list_tabs`, `mcp__cpasfait__list_todo`,
 `mcp__cpasfait__list_tasks` and `mcp__cpasfait__get_task` in its settings'
@@ -332,6 +330,48 @@ allowing `mcp__cpasfait__list_tabs`, `mcp__cpasfait__list_todo`,
 
 Changes go to the local database, like the TUI's: a running TUI shows them at
 once, and its next sync (within a minute) shares them.
+
+#### What the agent may do, tab by tab
+
+The server itself can restrict the agent, whatever the client allows, with a
+YAML file: `mcp.yaml` next to `config.toml` (`~/.config/cpasfait/mcp.yaml`),
+or `--config FILE`. Without one, every tool is allowed everywhere.
+
+```yaml
+aliases:                      # optional, your own names for sets of tools
+  journal: [readonly, add_note, start_work, stop_work]
+databases:
+  perso:                      # --db perso
+    path: ~/.local/share/cpasfait/cpasfait.db   # default: the usual database
+    default: readonly         # tabs not listed below (default: readonly)
+    tabs:                     # by name or id (an id survives renaming)
+      work: fullaccess
+      diary: journal
+      inbox: [add_task, list_tabs]   # add tasks, never read them
+      health: none            # hidden: the agent does not know it exists
+  team:
+    path: ~/team/cpasfait.db
+    default: [list_todo, get_task]
+```
+
+- Each tab gets a list of tool names and aliases: `readonly` (the `list_*`
+  and `get_*` tools), `fullaccess` (all), `none`, or one of `aliases`.
+- A tool applies to the tasks of the tabs that allow it: `list_todo` and
+  `list_tasks` only show those tabs, `list_tabs` lists them (with what is
+  allowed there), `move_task` needs it in both tabs, `stop_work` (and
+  `start_work`, which stops the running work) where the work runs.
+- A tab with nothing allowed is hidden: its tasks are unknown, even as
+  requirements of visible tasks (`get_task` says "a task you cannot see").
+- The agent is only offered the tools allowed in at least one tab. When they
+  only read, the database is opened read-only.
+- `--db` takes a database's name or path; without it, the only database, or
+  the one at the usual place. A database missing from the file is refused.
+- `--read-only` allows only reading, whatever the file says.
+- `--check` prints the database and what is allowed in each tab, then exits.
+  Tabs named in the file but missing from the database are reported.
+
+One server serves one database: to give an agent two, configure two servers
+(`["cpasfait-mcp", "--db", "perso"]` and `["cpasfait-mcp", "--db", "team"]`).
 
 ## Development
 
