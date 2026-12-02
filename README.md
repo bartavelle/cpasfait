@@ -284,7 +284,10 @@ cpasfait-report last-week --by tab,task,tags --me
 `cpasfait-mcp [--config FILE] [--db NAME|PATH] [--read-only] [--check]` is a
 [Model Context Protocol](https://modelcontextprotocol.io) server on stdio: an
 agent (opencode, Claude Code, …) can read and change the todo list with it.
-Install it with `cargo install --path crates/cpasfait-mcp`.
+Install it with `cargo install --path crates/cpasfait-mcp`, then write its
+configuration (required) with `cpasfait-mcp --init ~/.local/share/cpasfait/cpasfait.db`:
+it lists the tabs and allows only reading in all of them; edit it to allow
+more (see below).
 
 | tool | does |
 |---|---|
@@ -333,9 +336,11 @@ once, and its next sync (within a minute) shares them.
 
 #### What the agent may do, tab by tab
 
-The server itself can restrict the agent, whatever the client allows, with a
+The server itself restricts the agent, whatever the client allows, with a
 YAML file: `mcp.yaml` next to `config.toml` (`~/.config/cpasfait/mcp.yaml`),
-or `--config FILE`. Without one, every tool is allowed everywhere.
+or `--config FILE`. It is required: `--init DB-PATH` writes one with the
+database's tabs, all read-only (with `--config FILE`, there). It never
+overwrites a file: when there is one, it prints the entry to add to it.
 
 ```yaml
 aliases:                      # optional, your own names for sets of tools

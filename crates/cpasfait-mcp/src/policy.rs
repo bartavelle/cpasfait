@@ -89,7 +89,7 @@ pub struct Policy {
 }
 
 impl Policy {
-    /// Everything allowed everywhere (no configuration file).
+    /// Everything allowed everywhere.
     pub fn full() -> Policy {
         Policy {
             default: Tools::all(),
@@ -212,28 +212,82 @@ pub fn default_config_path() -> PathBuf {
     cpasfait_core::paths::config_path().with_file_name("mcp.yaml")
 }
 
-/// Read the configuration (`config`, else the default file if it exists) and
-/// pick the database: `db` is an entry's name or a database path. Without a
-/// configuration file, `db` (default: the usual database) with full access.
+/// Read the configuration (`config`, else the default file) and pick the
+/// database: `db` is an entry's name or a database path. The file is
+/// required (`cpasfait-mcp --init DB` writes one).
 pub fn select(config: Option<&Path>, db: Option<&str>) -> Result<Selected> {
-    let (path, text) = match config {
-        Some(p) => (p.to_owned(), Some(std::fs::read_to_string(p).with_context(|| format!("reading {}", p.display()))?)),
-        None => {
-            let p = default_config_path();
-            match std::fs::read_to_string(&p) {
-                Ok(t) => (p, Some(t)),
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => (p, None),
-                Err(e) => return Err(e).with_context(|| format!("reading {}", p.display())),
-            }
-        }
-    };
-    let Some(text) = text else {
-        return Ok(Selected {
-            db: db.map(expand).unwrap_or_else(cpasfait_core::paths::default_db_path),
-            policy: Policy::full(),
-        });
+    let path = config.map(Path::to_owned).unwrap_or_else(default_config_path);
+    let text = match std::fs::read_to_string(&path) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => bail!(
+            "no configuration file {} (cpasfait-mcp --init DB-PATH writes one, everything read-only)",
+            path.display()
+        ),
+        Err(e) => return Err(e).with_context(|| format!("reading {}", path.display())),
     };
     select_from(&text, db).with_context(|| format!("in {}", path.display()))
+}
+
+/// A configuration for the database at `db` where every tab is read-only.
+pub fn init_text(db: &Path, tabs: &[TabInfo]) -> String {
+    let mut out = String::from(
+        "# cpasfait-mcp: what an AI agent may do, per database and per tab.\n\
+         #\n\
+         # A tab gets a list of tools and aliases: readonly (the list_* and get_*\n\
+         # tools), fullaccess, none (the tab is hidden), or your own aliases.\n",
+    );
+    let mut line = String::from("# Tools:");
+    for i in 0..tools::count() {
+        let sep = if i + 1 == tools::count() { "." } else { "," };
+        if line.len() + tools::name(i).len() + 2 > 78 {
+            out.push_str(&line);
+            out.push('\n');
+            line = String::from("#");
+        }
+        line.push_str(&format!(" {}{sep}", tools::name(i)));
+    }
+    out.push_str(&line);
+    out.push('\n');
+    out.push_str(
+        "# Tabs are named by name or id (an id survives renaming). Tabs not listed\n\
+         # get `default`. `cpasfait-mcp --check` shows the result.\n\
+         \n\
+         # aliases:\n\
+         #   journal: [readonly, add_note, start_work, stop_work]\n\
+         \n\
+         databases:\n",
+    );
+    out.push_str(&db_entry(db, tabs));
+    out
+}
+
+/// The `databases:` entry of [`init_text`].
+pub fn db_entry(db: &Path, tabs: &[TabInfo]) -> String {
+    let name: String = db
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default()
+        .chars()
+        .map(|c| if c.is_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
+        .collect();
+    let name = if name.is_empty() { "main".to_owned() } else { name };
+    let quote = |s: &str| serde_json::to_string(s).unwrap_or_default();
+    let mut out = format!(
+        "  {}:\n    path: {}\n    default: readonly\n    tabs:\n",
+        quote(&name),
+        quote(&db.to_string_lossy())
+    );
+    if tabs.is_empty() {
+        out.push_str("      {}\n");
+    }
+    for t in tabs {
+        // Two tabs of the same name: by id.
+        let unique = tabs.iter().filter(|o| o.name == t.name).count() == 1;
+        let key = if unique { t.name.clone() } else { t.id.to_string() };
+        let note = if unique { format!("id {}", t.id) } else { t.name.replace('\n', " ") };
+        out.push_str(&format!("      {}: readonly   # {note}\n", quote(&key)));
+    }
+    out
 }
 
 /// [`select`], from the configuration's text.
@@ -367,6 +421,31 @@ databases:
         let mut capped = select_from(CONFIG, Some("perso")).unwrap().policy;
         capped.cap(Tools::reads());
         assert_eq!(capped.offered(), Tools::reads());
+    }
+
+    #[test]
+    fn init_makes_everything_read_only() {
+        let tab = |name: &str| TabInfo {
+            id: cpasfait_core::TabId::new(),
+            name: name.into(),
+            remote: None,
+            pending_move: None,
+        };
+        let tabs = [tab("work"), tab("a: \"tricky\" # name"), tab("dup"), tab("dup")];
+        let text = init_text(Path::new("/data/my db.sqlite"), &tabs);
+        assert!(text.contains("  \"my_db\":\n    path: \"/data/my db.sqlite\"\n"), "{text}");
+        assert!(text.contains(&format!("\"{}\": readonly   # dup", tabs[2].id)), "{text}");
+        let s = select_from(&text, None).unwrap();
+        assert_eq!(s.db, PathBuf::from("/data/my db.sqlite"));
+        assert_eq!(s.policy.default, Tools::reads());
+        assert_eq!(s.policy.tabs.len(), 4);
+        for t in &tabs {
+            assert_eq!(s.policy.for_tab(t), Tools::reads(), "{}", t.name);
+        }
+        assert!(s.policy.tabs.iter().any(|(k, _)| k == "a: \"tricky\" # name"));
+        // No tabs yet.
+        let s = select_from(&init_text(Path::new("/x.db"), &[]), None).unwrap();
+        assert!(s.policy.tabs.is_empty());
     }
 
     #[test]

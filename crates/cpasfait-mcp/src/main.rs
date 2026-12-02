@@ -10,16 +10,21 @@ use std::path::PathBuf;
 
 /// Model Context Protocol server (stdio) giving an AI agent access to the
 /// cpasfait todo list. Tools named list_* and get_* only read; let your client
-/// ask you before running the others. A YAML configuration file says, per
-/// database, which tools are allowed in which tab (see the README).
+/// ask you before running the others. A YAML configuration file (required)
+/// says, per database, which tools are allowed in which tab (see the README);
+/// --init writes one.
 #[derive(Parser)]
 #[command(version)]
 struct Args {
     /// Configuration file (default: mcp.yaml next to cpasfait's config.toml,
-    /// e.g. ~/.config/cpasfait/mcp.yaml, if it exists; without one,
-    /// everything is allowed).
+    /// e.g. ~/.config/cpasfait/mcp.yaml).
     #[arg(long)]
     config: Option<PathBuf>,
+    /// Write the configuration file for the database at this path: its tabs,
+    /// all read-only. Never overwrites a file: when there is one, prints the
+    /// entry to add to it.
+    #[arg(long, value_name = "DB-PATH", conflicts_with_all = ["db", "read_only", "check"])]
+    init: Option<PathBuf>,
     /// The database: a name from the configuration file, or a path
     /// (default: the configuration's only database, else the usual one).
     #[arg(long)]
@@ -34,6 +39,9 @@ struct Args {
 
 fn main() -> Result<()> {
     let args = Args::parse();
+    if let Some(db) = &args.init {
+        return init(args.config.unwrap_or_else(policy::default_config_path), db);
+    }
     let mut selected = policy::select(args.config.as_deref(), args.db.as_deref())?;
     if args.read_only {
         selected.policy.cap(Tools::reads());
@@ -82,5 +90,35 @@ fn warn_unknown_tabs(repo: &Repo, policy: &policy::Policy) -> Result<()> {
             eprintln!("cpasfait-mcp: warning: no tab {key:?} in this database: its permissions apply to nothing");
         }
     }
+    Ok(())
+}
+
+/// `--init`.
+fn init(config: PathBuf, db: &std::path::Path) -> Result<()> {
+    let db = std::fs::canonicalize(db).with_context(|| format!("no database {}", db.display()))?;
+    let repo = Repo::open_readonly(&db).with_context(|| format!("opening {}", db.display()))?;
+    let tabs = repo.tabs()?;
+    println!("database: {}", db.display());
+    for t in &tabs {
+        println!("tab {}: read only", t.name);
+    }
+    if config.exists() {
+        print!(
+            "\n{} exists, left alone. To add this database, put under its `databases:`:\n\n{}",
+            config.display(),
+            policy::db_entry(&db, &tabs)
+        );
+        anyhow::bail!("{} exists", config.display());
+    }
+    if let Some(dir) = config.parent() {
+        std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
+    }
+    let mut f = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&config)
+        .with_context(|| format!("creating {}", config.display()))?;
+    f.write_all(policy::init_text(&db, &tabs).as_bytes())?;
+    println!("\nwrote {}: edit it to allow more.", config.display());
     Ok(())
 }

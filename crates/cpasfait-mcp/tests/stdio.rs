@@ -20,6 +20,11 @@ fn session_over_stdio() {
     let mut tui = Repo::open(&db).unwrap();
     tui.create_tab("inbox").unwrap();
     let version = tui.data_version().unwrap();
+    std::fs::write(
+        dir.path().join("mcp.yaml"),
+        format!("databases:\n  main:\n    path: {:?}\n    default: fullaccess\n", db),
+    )
+    .unwrap();
 
     let mut child = mcp(dir.path())
         .arg("--db")
@@ -112,4 +117,39 @@ fn configuration_file() {
     // --read-only caps it.
     let out = mcp(dir.path()).args(["--read-only", "--check"]).output().unwrap();
     assert!(String::from_utf8(out.stdout).unwrap().contains("tab work: read only\n"));
+}
+
+#[test]
+fn configuration_is_required_and_init_writes_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("perso.db");
+    let mut repo = Repo::open(&db).unwrap();
+    repo.create_tab("work").unwrap();
+    repo.create_tab("home").unwrap();
+    drop(repo);
+    let stderr = |o: &std::process::Output| String::from_utf8_lossy(&o.stderr).into_owned();
+
+    let out = mcp(dir.path()).args(["--check"]).output().unwrap();
+    assert!(!out.status.success());
+    assert!(stderr(&out).contains("no configuration file") && stderr(&out).contains("--init"), "{}", stderr(&out));
+
+    let out = mcp(dir.path()).arg("--init").arg(&db).output().unwrap();
+    assert!(out.status.success(), "{}", stderr(&out));
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    assert!(stdout.contains("tab work: read only\ntab home: read only\n"), "{stdout}");
+    let config = std::fs::read_to_string(dir.path().join("mcp.yaml")).unwrap();
+    assert!(config.contains("\"work\": readonly"), "{config}");
+
+    let out = mcp(dir.path()).args(["--check"]).output().unwrap();
+    assert!(out.status.success(), "{}", stderr(&out));
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    assert!(stdout.ends_with("tab work: read only\ntab home: read only\n"), "{stdout}");
+
+    // Never overwritten: the entry is printed instead.
+    std::fs::write(dir.path().join("mcp.yaml"), "# mine\n").unwrap();
+    let out = mcp(dir.path()).arg("--init").arg(&db).output().unwrap();
+    assert!(!out.status.success());
+    assert!(String::from_utf8(out.stdout).unwrap().contains("    default: readonly\n"));
+    assert_eq!(std::fs::read_to_string(dir.path().join("mcp.yaml")).unwrap(), "# mine\n");
+    assert!(mcp(dir.path()).arg("--init").arg(dir.path().join("nope.db")).output().unwrap().status.code() != Some(0));
 }
