@@ -76,6 +76,7 @@ Press `?` in the TUI for all keys. The essentials:
 - `:` remembers the commands you run (`↑`/`↓`, only those starting with what is typed; kept next to the database) and completes with `Tab`: commands, tags, tab names, members, settings, and remotes you used before
 - `g` opens the list of what to do: the actionable tasks of all tabs (open, without open subtasks, not waiting on a requirement), best score first, with their tab and parents; `j`/`k` and Enter jump to one. Its first line is the next task, the one `cpasfait-next` prints for its tab. `.` jumps to the task being worked on
 - `Ctrl-P` or `/` finds a task by fuzzy search on titles across all tabs (`↑`/`↓` to choose, `Enter` to go)
+- `H` hides done tasks (with their subtasks), and shows them again. It lasts until you quit; jumping to a done task (finder, `g`) shows them again
 - The details pane (`D`) shows the task's total time, today's and this week's, and its 8 latest sessions
 - `T` shows time spent per task, in all tabs (other tabs' tasks are marked `[tab]`; deleted tasks and their subtasks are left out), in a box at the lower right, cycling through hidden, today, this week and this month
 - `:due fri`, `:tag +home -work`, `:tabnew Work`, `Alt-→`/`Alt-←` or `1`-`9` switch tabs, `Home`/`End` go to the top/bottom
