@@ -10,7 +10,7 @@ and devices.
 |---|---|
 | `cpasfait-core` | model, op log, SQLite storage, sync. No UI. |
 | `cpasfait-tui` | the `cpasfait` terminal UI |
-| `cpasfait-tools` | `cpasfait-next`, `cpasfait-report`, `cpasfait-notify`, `cpasfait-key` and `cpasfait-gdrive` |
+| `cpasfait-tools` | `cpasfait-next`, `cpasfait-report`, `cpasfait-week`, `cpasfait-notify`, `cpasfait-key` and `cpasfait-gdrive` |
 | `cpasfait-mcp` | `cpasfait-mcp`, an MCP server so AI agents can read and change the list |
 | `cpasfait-ffi` | the core for the mobile apps (Kotlin bindings with UniFFI): see its [README](crates/cpasfait-ffi/README.md) |
 
@@ -279,6 +279,27 @@ cpasfait-report last-week --by tab,task,tags --me
   tags too: tag a project's parent task and all its subtasks count for it.
 - `--me`: only your time; shared tabs also hold the other members' sessions.
 - Running sessions count up to now.
+
+`cpasfait-week [WEEK] [-o FILE.svg] [--tab T] [--user U | --all] [--color tab|tag]`
+shows when you worked on what during a week:
+
+```
+cpasfait-week 50                     # in the terminal
+cpasfait-week 50 -o week50.svg       # a calendar, in SVG
+cpasfait-week last-week --tab work
+```
+
+- `WEEK` is an ISO week: `23` (this year), `23 2025`, `2025-W23`, `last-week`,
+  or `this-week` (default).
+- The text has a line per day and a character per quarter of an hour; each task
+  has its letter, listed below with its time.
+- The SVG has a column per day and a box per work session. Opened in a browser,
+  hovering a box shows its details; a running session has a dashed end. An
+  existing file is replaced; `-o -` writes to stdout.
+- `--color`: by `tab` (default; a tab keeps its color from one week to the next,
+  up to 8 tabs), or by `tag` (combination of tags, as in `cpasfait-report`).
+- Only your time, unless `--user U` or `--all` (everyone, side by side).
+- Only the hours with work are shown, and the weekend if you worked then.
 
 ### AI agents (MCP)
 

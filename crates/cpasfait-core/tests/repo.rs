@@ -145,6 +145,7 @@ fn by_day_splits_midnight() {
         user: "u".into(),
         start: midnight - 3_600_000,
         end: midnight + 7_200_000,
+        running: false,
     };
     let days = report::by_day(&[s], &tz);
     assert_eq!(

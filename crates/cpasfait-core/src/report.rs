@@ -16,6 +16,8 @@ pub struct Slice {
     pub user: String,
     pub start: i64,
     pub end: i64,
+    /// The session is still open: `end` is now.
+    pub running: bool,
 }
 
 impl Slice {
@@ -47,6 +49,7 @@ pub fn slices(repo: &Repo, from: i64, to: i64, filter: &Filter) -> Result<Vec<Sl
                 user: s.user,
                 start,
                 end,
+                running: s.end.is_none() && now <= to,
             });
         }
     }
@@ -145,7 +148,7 @@ pub fn by_task(repo: &Repo, slices: &[Slice]) -> Result<Vec<TabReport>> {
 
 /// The tags of each task with time: its own and its ancestors' (tagging a
 /// project's parent task tags all its subtasks), sorted.
-fn effective_tags(repo: &Repo, slices: &[Slice]) -> Result<HashMap<Option<TaskId>, Vec<String>>> {
+pub(crate) fn effective_tags(repo: &Repo, slices: &[Slice]) -> Result<HashMap<Option<TaskId>, Vec<String>>> {
     let mut trees: HashMap<TabId, Tree> = HashMap::new();
     let mut out: HashMap<Option<TaskId>, Vec<String>> = HashMap::new();
     for s in slices {

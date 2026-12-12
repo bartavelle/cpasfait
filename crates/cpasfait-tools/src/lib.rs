@@ -1,5 +1,7 @@
 //! Shared helpers for the companion tools.
 
+pub mod week;
+
 use anyhow::{Context, Result, bail};
 use cpasfait_core::{Repo, TabInfo};
 use std::path::PathBuf;

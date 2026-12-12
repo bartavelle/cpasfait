@@ -24,6 +24,7 @@ pub mod score;
 pub mod sync;
 pub mod taskfile;
 pub mod tree;
+pub mod week;
 
 pub use due::Due;
 pub use error::{Error, Result};

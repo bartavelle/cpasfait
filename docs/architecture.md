@@ -91,6 +91,8 @@ Both read the local DB only (no network by default; `--sync` opt-in), output pla
   sessions clipped to the range (open sessions count until now), summed per task and **rolled up through the hierarchy**
   (parent total = own + descendants), shown as an indented tree with durations and percentages. Logic in core
   (`Repo::time_report(range, filters)`) so the TUI/mobile can reuse it.
+- **`cpasfait-week [WEEK] [-o FILE.svg]`** — the schedule of a week from the work log, as text or SVG. The layout (days,
+  blocks split at midnight, overlaps side by side, colors) is in core (`week::schedule`); the renderers are in `cpasfait-tools`.
 
 ### Sync
 Remote layout per tab: `<root>/<tab_id>/ops/<device_id>/<first_seq>-<last_seq>.seg` (immutable, encrypted segments) and `<root>/<tab_id>/keys/<epoch>/…age` (epoch keys, age-encrypted to the members); spec in `docs/format.md`.
