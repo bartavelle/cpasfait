@@ -13,7 +13,9 @@ path = "src/main.rs"
 anyhow = "1.0.104"
 cpasfait-core.workspace = true
 jiff = "1.0.1"
+nix = { version = "0.31", default-features = false, features = ["inotify", "poll", "time"] }
 ratatui = "0.30.2"
+signal-hook = "0.3.18"
 unicode-width = "0.2.3"
 
 [features]

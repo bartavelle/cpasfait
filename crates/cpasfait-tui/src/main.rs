@@ -9,13 +9,14 @@ mod search;
 mod sync_worker;
 mod timebox;
 mod ui;
+mod wake;
 
 use anyhow::{Context, Result, bail};
 use app::{App, Request};
 use cpasfait_core::Repo;
 use ratatui::DefaultTerminal;
 use ratatui::crossterm::event::{self, Event, KeyEventKind};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 use sync_worker::SyncWorker;
 
@@ -29,8 +30,8 @@ directory; its config.toml is used instead of the default one), CPASFAIT_USER
 (display name for new databases), EDITOR (editor for notes and E).";
 
 const SYNC_INTERVAL: Duration = Duration::from_secs(60);
-/// How often to look for tasks falling due.
-const DUE_CHECK_INTERVAL: Duration = Duration::from_secs(5);
+/// Local edits are pushed this long after the first one.
+const SYNC_DEBOUNCE: Duration = Duration::from_secs(3);
 
 fn main() -> Result<()> {
     let mut db = cpasfait_core::paths::default_db_path();
@@ -62,10 +63,15 @@ fn main() -> Result<()> {
     // Next to the database, so a --db elsewhere (tests, experiments) has its own.
     let history = db.with_file_name("command_history");
     app.history = cmdline::History::load(history);
-    let worker = sync.then(|| SyncWorker::spawn(db.clone(), SYNC_INTERVAL));
+    let dir = db
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let (mut waiter, waker) = wake::Waiter::new(dir)?;
+    let worker = sync.then(|| SyncWorker::spawn(db.clone(), SYNC_INTERVAL, waker));
 
     let mut terminal = ratatui::init();
-    let res = run(&mut terminal, &mut app, worker.as_ref());
+    let res = run(&mut terminal, &mut app, &mut waiter, worker.as_ref());
     ratatui::restore();
     res?;
 
@@ -128,9 +134,16 @@ fn progress_popup<'a>(
     })
 }
 
-fn run(terminal: &mut DefaultTerminal, app: &mut App, worker: Option<&SyncWorker>) -> Result<()> {
+fn run(
+    terminal: &mut DefaultTerminal,
+    app: &mut App,
+    waiter: &mut wake::Waiter,
+    worker: Option<&SyncWorker>,
+) -> Result<()> {
     let mut last_edit_sync: Option<Instant> = None;
-    let mut last_due_check: Option<Instant> = None;
+    // When the due dates, and the clock on the screen, need looking at.
+    let mut clock_deadline: Option<i64>;
+    let mut first = true;
     let mut notify_failed = false;
     // Number of explicit sync requests whose result should be reported.
     let mut explicit_syncs = 0usize;
@@ -140,7 +153,23 @@ fn run(terminal: &mut DefaultTerminal, app: &mut App, worker: Option<&SyncWorker
         if app.quit {
             return Ok(());
         }
-        if event::poll(Duration::from_millis(500))? {
+        // Nothing to do until a key, a change in the database, a result from
+        // the sync thread, or the next time the screen or the notifications
+        // would change: no polling.
+        clock_deadline = app.next_clock_change().unwrap_or_else(|e| {
+            app.error(format!("{e:#}"));
+            None
+        });
+        let mut deadline = clock_deadline;
+        if let Some(t) = last_edit_sync {
+            let left = SYNC_DEBOUNCE.saturating_sub(t.elapsed()).as_millis() as i64;
+            let at = app.repo.now_ms() + left;
+            deadline = Some(deadline.map_or(at, |d| d.min(at)));
+        }
+        if !first {
+            waiter.wait(deadline)?;
+        }
+        while event::poll(Duration::ZERO)? {
             match event::read()? {
                 Event::Key(k) if k.kind == KeyEventKind::Press => {
                     let before = app.repo.local_changes();
@@ -151,6 +180,10 @@ fn run(terminal: &mut DefaultTerminal, app: &mut App, worker: Option<&SyncWorker
                     }
                 }
                 _ => {}
+            }
+            // What the key asked for comes before the next keys.
+            if app.quit || !app.requests.is_empty() {
+                break;
             }
         }
         for req in std::mem::take(&mut app.requests) {
@@ -185,7 +218,7 @@ fn run(terminal: &mut DefaultTerminal, app: &mut App, worker: Option<&SyncWorker
             }
         }
         if let (Some(w), Some(t)) = (worker, last_edit_sync)
-            && t.elapsed() > Duration::from_secs(3)
+            && t.elapsed() >= SYNC_DEBOUNCE
         {
             w.request();
             last_edit_sync = None;
@@ -219,8 +252,23 @@ fn run(terminal: &mut DefaultTerminal, app: &mut App, worker: Option<&SyncWorker
                 explicit_syncs = explicit_syncs.saturating_sub(1);
             }
         }
-        if last_due_check.is_none_or(|t| t.elapsed() >= DUE_CHECK_INTERVAL) {
-            last_due_check = Some(Instant::now());
+        let changed = match app.refresh_if_changed() {
+            Ok(changed) => changed,
+            Err(e) => {
+                app.error(format!("{e:#}"));
+                false
+            }
+        };
+        // Also when time has passed: tasks fall due, a new day begins.
+        let passed = first || clock_deadline.is_some_and(|t| app.repo.now_ms() >= t);
+        first = false;
+        if changed || passed {
+            if passed
+                && !changed
+                && let Err(e) = app.refresh()
+            {
+                app.error(format!("{e:#}"));
+            }
             match app.due_notifications() {
                 Ok(notes) => {
                     for n in notes {
@@ -235,9 +283,6 @@ fn run(terminal: &mut DefaultTerminal, app: &mut App, worker: Option<&SyncWorker
                 }
                 Err(e) => app.error(format!("{e:#}")),
             }
-        }
-        if let Err(e) = app.refresh_if_changed() {
-            app.error(format!("{e:#}"));
         }
     }
 }

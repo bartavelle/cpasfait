@@ -821,7 +821,9 @@ dependencies = [
  "cpasfait-core",
  "insta",
  "jiff",
+ "nix 0.31.4",
  "ratatui",
+ "signal-hook",
  "tempfile",
  "unicode-width",
 ]

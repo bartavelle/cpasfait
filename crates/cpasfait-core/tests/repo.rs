@@ -599,6 +599,12 @@ fn due_notices() {
     r.delete_task(parent).unwrap();
     add(&mut r, "later", Due::day(date(2026, 11, 26)));
 
+    // What to wake up for: the next due moment of an open task in a live tab.
+    let next = |r: &Repo, now: i64| r.next_due_ms(&tz, now).unwrap();
+    assert_eq!(next(&r, ms(today, 9, 0)), Some(ms(today, 14, 30)));
+    assert_eq!(next(&r, ms(today, 14, 30)), Some(ms(date(2026, 11, 26), 0, 0)));
+    assert_eq!(next(&r, ms(date(2026, 11, 26), 0, 0)), None);
+
     let titles =
         |r: &mut Repo| -> Vec<String> { r.take_due_notices(&tz).unwrap().into_iter().map(|n| n.title).collect() };
     assert_eq!(titles(&mut r), ["report"]);
@@ -615,6 +621,7 @@ fn due_notices() {
     let n = r.take_due_notices(&tz).unwrap();
     assert_eq!(n[0].title, "later");
     assert_eq!(n[0].tab_name, "work");
+    assert_eq!(r.next_due_ms(&tz, ms(date(2026, 11, 26), 0, 0)).unwrap(), None);
     let shown = cpasfait_core::notify::notifications(&n);
     assert_eq!(shown[0].summary, "Due: later");
     assert_eq!(shown[0].body, "2026-11-26 · work");

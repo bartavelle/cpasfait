@@ -1210,6 +1210,24 @@ impl Repo {
 
     // ---------------------------------------------------- due notifications
 
+    /// The first moment after `now` (Unix ms) when the due date of an open
+    /// task passes: it turns overdue and is announced. What to sleep until.
+    pub fn next_due_ms(&self, tz: &jiff::tz::TimeZone, now: i64) -> Result<Option<i64>> {
+        let mut st = self.conn.prepare_cached(
+            "SELECT DISTINCT t.due FROM task t JOIN tab ON tab.id = t.tab
+             WHERE t.due IS NOT NULL AND t.deleted = 0 AND t.status = 'todo' AND tab.deleted = 0",
+        )?;
+        let dues = st.query_map([], |r| r.get::<_, String>(0))?;
+        let mut next: Option<i64> = None;
+        for due in dues {
+            let moment = due?.parse::<crate::due::Due>().ok().and_then(|d| d.moment_ms(tz));
+            if let Some(m) = moment.filter(|m| *m > now) {
+                next = Some(next.map_or(m, |n| n.min(m)));
+            }
+        }
+        Ok(next)
+    }
+
     /// Open tasks (all tabs) that have fallen due (in `tz`) and were not
     /// announced yet, oldest due first; they are marked as announced, so
     /// each due date is returned once, even to several processes sharing

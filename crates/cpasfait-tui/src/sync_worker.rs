@@ -1,5 +1,6 @@
 //! Background sync: its own database connection, so the UI never blocks on I/O.
 
+use crate::wake::Waker;
 use cpasfait_core::Repo;
 use cpasfait_core::sync::sync_all;
 use std::path::PathBuf;
@@ -21,7 +22,8 @@ pub struct SyncWorker {
 }
 
 impl SyncWorker {
-    pub fn spawn(db_path: PathBuf, interval: Duration) -> SyncWorker {
+    /// `wake` is called after each result.
+    pub fn spawn(db_path: PathBuf, interval: Duration, wake: Waker) -> SyncWorker {
         let (trigger, trigger_rx) = mpsc::channel::<()>();
         let (result_tx, results) = mpsc::channel();
         thread::spawn(move || {
@@ -34,6 +36,7 @@ impl SyncWorker {
                         waiting_for_key: 0,
                         errors: vec![e.to_string()],
                     });
+                    wake.wake();
                     return;
                 }
             };
@@ -41,7 +44,16 @@ impl SyncWorker {
                 if result_tx.send(run_once(&mut repo)).is_err() {
                     return;
                 }
-                match trigger_rx.recv_timeout(interval) {
+                wake.wake();
+                // Without a remote there is nothing to look at again: sleep
+                // until asked (setting a remote asks).
+                let remote = repo.tabs().is_ok_and(|tabs| tabs.iter().any(|t| t.remote.is_some()));
+                let next = if remote {
+                    trigger_rx.recv_timeout(interval)
+                } else {
+                    trigger_rx.recv().map_err(|_| RecvTimeoutError::Disconnected)
+                };
+                match next {
                     Ok(()) | Err(RecvTimeoutError::Timeout) => {
                         // Coalesce queued triggers.
                         while trigger_rx.try_recv().is_ok() {}

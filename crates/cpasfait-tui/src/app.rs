@@ -289,6 +289,32 @@ impl App {
         self.refresh_detail();
     }
 
+    /// The next moment (Unix ms) when the screen shows something else only
+    /// because time passed: the running clock, the duration of a session being
+    /// worked on, a task turning overdue, a new day. None: never.
+    pub fn next_clock_change(&self) -> Result<Option<i64>> {
+        let now = self.repo.now_ms();
+        let mut next = None::<i64>;
+        let mut at = |t: i64| next = Some(next.map_or(t, |n| n.min(t)));
+        if let Some(s) = &self.active {
+            at(now + 1000 - s.duration_ms(now).rem_euclid(1000));
+        }
+        // shown in minutes
+        for s in self.detail_sessions.iter().filter(|s| s.end.is_none()) {
+            at(now + 60_000 - s.duration_ms(now).rem_euclid(60_000));
+        }
+        if let Some(due) = self.repo.next_due_ms(&self.tz, now)? {
+            at(due);
+        }
+        let midnight = jiff::Timestamp::from_millisecond(now)?
+            .to_zoned_datetime(self.tz.clone())
+            .date()
+            .tomorrow()?
+            .to_zoned_datetime(self.tz.clone())?;
+        at(midnight.timestamp().as_millisecond());
+        Ok(next)
+    }
+
     pub fn info(&mut self, s: impl Into<String>) {
         self.message = Some(Message {
             text: s.into(),
