@@ -902,8 +902,44 @@ fn edit_task_in_editor() {
     assert!(!app.task_file(task, since).unwrap().0.contains("# error"));
     app.finish_task_edit(task, since, Ok(String::new()));
     assert_eq!(message(&app), "empty file: nothing changed");
-    app.finish_task_edit(task, since, Err("editor exited with 1".into()));
-    assert_eq!(message(&app), "editor exited with 1: nothing changed");
+    app.finish_task_edit(task, since, Err("editor \"vi\" exited with exit status: 1".into()));
+    let alert = app.alert.as_ref().expect("editor error shown in alert dialog");
+    assert_eq!(alert.title, "Editing task failed");
+    assert!(alert.text.contains("editor \"vi\" exited with exit status: 1"));
+    assert!(alert.text.contains("Nothing was changed."));
+    let s = screen(&mut app, 80, 14);
+    assert!(s.contains("Editing task failed") && s.contains("Nothing was changed."), "{s}");
+}
+
+#[test]
+fn editor_errors_explain_what_failed() {
+    let dir = tempfile::tempdir().unwrap();
+    let missing = dir.path().join("no-such-tmp");
+    let err = crate::run_editor_with(&missing, "$EDITOR", "vi", "hello", "txt", |cmd| Ok(cmd.status()))
+        .unwrap_err();
+    let msg = format!("{err:#}");
+    assert!(msg.contains("cannot create temporary file"), "{msg}");
+    assert!(msg.contains(&format!("directory {} does not exist", missing.display())), "{msg}");
+
+    let err = crate::run_editor_with(dir.path(), "$VISUAL", "rm -f", "hello", "txt", |cmd| Ok(cmd.status()))
+        .unwrap_err();
+    let msg = format!("{err:#}");
+    assert!(msg.contains("cannot read back temporary file"), "{msg}");
+    assert!(msg.contains("editor \"rm -f\" ($VISUAL)"), "{msg}");
+    assert!(msg.contains("removed or moved"), "{msg}");
+
+    let err = crate::run_editor_with(
+        dir.path(),
+        "$EDITOR",
+        "cpasfait-definitely-not-an-editor",
+        "hello",
+        "txt",
+        |cmd| Ok(cmd.stderr(std::process::Stdio::null()).status()),
+    )
+    .unwrap_err();
+    let msg = format!("{err:#}");
+    assert!(msg.contains("cpasfait-definitely-not-an-editor"), "{msg}");
+    assert!(msg.contains("editor command not found by sh"), "{msg}");
 }
 
 #[test]

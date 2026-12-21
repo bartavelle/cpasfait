@@ -197,7 +197,7 @@ fn run(
                 },
                 Request::EditNotes(task) => {
                     if let Err(e) = edit_notes(terminal, app, task) {
-                        app.error(format!("{e:#}"));
+                        app.alert("Editing description failed", format!("{e:#}"));
                     }
                 }
                 Request::MoveTab(config) => {
@@ -213,7 +213,7 @@ fn run(
                         let edited = run_editor(terminal, &text, "txt").map_err(|e| format!("{e:#}"));
                         app.finish_task_edit(task, since, edited);
                     }
-                    Err(e) => app.error(format!("{e:#}")),
+                    Err(e) => app.alert("Editing task failed", format!("{e:#}\n\nNothing was changed.")),
                 },
             }
         }
@@ -289,7 +289,10 @@ fn run(
 
 fn edit_notes(terminal: &mut DefaultTerminal, app: &mut App, task: cpasfait_core::TaskId) -> Result<()> {
     let t = app.repo.task(task)?;
-    let notes = run_editor(terminal, &t.notes, "md")?.trim_end().to_owned();
+    let notes = run_editor(terminal, &t.notes, "md")
+        .map_err(|e| anyhow::anyhow!("{e:#}\n\nNothing was changed."))?
+        .trim_end()
+        .to_owned();
     if notes != t.notes {
         app.repo.set_notes(task, &notes)?;
         app.refresh()?;
@@ -298,31 +301,102 @@ fn edit_notes(terminal: &mut DefaultTerminal, app: &mut App, task: cpasfait_core
     Ok(())
 }
 
+fn editor_var() -> (&'static str, String) {
+    if let Ok(v) = std::env::var("VISUAL") {
+        return ("$VISUAL", v);
+    }
+    if let Ok(v) = std::env::var("EDITOR") {
+        return ("$EDITOR", v);
+    }
+    ("default, $VISUAL and $EDITOR unset", "vi".into())
+}
+
 /// Edit `text` in $VISUAL / $EDITOR (default vi), in a temporary file with
 /// extension `ext`. Errors when the editor fails (e.g. vim's `:cq`).
 fn run_editor(terminal: &mut DefaultTerminal, text: &str, ext: &str) -> Result<String> {
-    let path = std::env::temp_dir().join(format!("cpasfait-{}.{ext}", uuid_like()));
-    std::fs::write(&path, text)?;
-    let editor = std::env::var("VISUAL")
-        .or_else(|_| std::env::var("EDITOR"))
-        .unwrap_or_else(|_| "vi".into());
-    ratatui::restore();
-    let status = std::process::Command::new("sh")
-        .arg("-c")
+    let temp_dir = std::env::temp_dir();
+    let (editor_src, editor) = editor_var();
+    run_editor_with(&temp_dir, editor_src, &editor, text, ext, |cmd| {
+        ratatui::restore();
+        let status = cmd.status();
+        *terminal = ratatui::init();
+        terminal.clear().context("cannot clear terminal after closing editor")?;
+        Ok(status)
+    })
+}
+
+pub(crate) fn run_editor_with(
+    temp_dir: &Path,
+    editor_src: &str,
+    editor: &str,
+    text: &str,
+    ext: &str,
+    run_cmd: impl FnOnce(&mut std::process::Command) -> Result<std::io::Result<std::process::ExitStatus>>,
+) -> Result<String> {
+    let path = temp_dir.join(format!("cpasfait-{}.{ext}", uuid_like()));
+    std::fs::write(&path, text).with_context(|| {
+        let dir_state = match std::fs::metadata(temp_dir) {
+            Ok(m) if m.is_dir() => format!("directory {} exists", temp_dir.display()),
+            Ok(_) => format!("{} is not a directory", temp_dir.display()),
+            Err(_) => format!("directory {} does not exist", temp_dir.display()),
+        };
+        let tmpdir = match std::env::var("TMPDIR") {
+            Ok(v) => format!("TMPDIR={v:?}"),
+            Err(_) => "TMPDIR unset".into(),
+        };
+        format!(
+            "cannot create temporary file {} ({dir_state}; {tmpdir})",
+            path.display()
+        )
+    })?;
+    let mut cmd = std::process::Command::new("sh");
+    cmd.arg("-c")
         .arg(format!("{editor} \"$1\""))
         .arg("sh")
-        .arg(&path)
-        .status();
-    *terminal = ratatui::init();
-    terminal.clear()?;
-    let status = status.context("running editor");
+        .arg(&path);
+    let status = match run_cmd(&mut cmd) {
+        Ok(s) => s,
+        Err(e) => {
+            let _ = std::fs::remove_file(&path);
+            return Err(e);
+        }
+    };
+    let status = status.with_context(|| {
+        format!(
+            "cannot start \"sh\" to run editor {editor:?} ({editor_src}) on {}",
+            path.display()
+        )
+    });
     let edited = std::fs::read_to_string(&path);
     let _ = std::fs::remove_file(&path);
     let status = status?;
     if !status.success() {
-        bail!("editor exited with {status}");
+        let hint = match status.code() {
+            Some(127) => " (editor command not found by sh)",
+            Some(126) => " (editor command is not executable)",
+            _ => "",
+        };
+        bail!(
+            "editor {editor:?} ({editor_src}) on {} exited with {status}{hint}",
+            path.display()
+        );
     }
-    Ok(edited?)
+    match edited {
+        Ok(s) => Ok(s),
+        Err(e) => {
+            let note = if e.kind() == std::io::ErrorKind::NotFound {
+                " (the file was removed or moved while the editor ran)"
+            } else {
+                ""
+            };
+            Err(e).with_context(|| {
+                format!(
+                    "cannot read back temporary file {} after editor {editor:?} ({editor_src}) exited with {status}{note}",
+                    path.display()
+                )
+            })
+        }
+    }
 }
 
 fn uuid_like() -> String {

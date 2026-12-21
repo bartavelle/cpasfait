@@ -1211,14 +1211,15 @@ impl App {
         }
     }
 
-    /// Apply an edited task file (an error: the editor failed, drop it). On
-    /// error, the text is kept for the next edit, with the error on top.
+    /// Apply an edited task file (an error: the editor failed, drop it and
+    /// show it in a popup). On parse/validation error, the text is kept for
+    /// the next edit, with the error on top.
     pub fn finish_task_edit(&mut self, task: TaskId, since: Option<i64>, text: std::result::Result<String, String>) {
         let text = match text {
             Ok(t) => t,
             Err(e) => {
                 self.failed_edit = None;
-                return self.error(format!("{e}: nothing changed"));
+                return self.alert("Editing task failed", format!("{e}\n\nNothing was changed."));
             }
         };
         let res = taskfile::parse(&text, &self.tz, self.repo.today()).and_then(|f| match f {
